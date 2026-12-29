@@ -518,7 +518,7 @@ async function initDatabase() {
   if (String(process.env.PG_ENABLED || '').toLowerCase() === 'true') {
     const cfg = getPgConfig();
     try {
-      await ensureDatabaseExists(cfg);
+      await ensureDatabaseExists(cfg).catch(() => {});
       pgPool = new Pool(cfg);
       await pgPool.query('SELECT 1');
       await ensurePostgresTables(pgPool);
