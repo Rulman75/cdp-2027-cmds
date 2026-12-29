@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { Pool, types } = require('pg');
+const { Pool, Client, types } = require('pg');
 const bcrypt = require('bcryptjs');
 
 types.setTypeParser(20, val => (val === null ? null : parseInt(val, 10)));
@@ -318,30 +318,230 @@ function loadJsonStore() {
   return store;
 }
 
+let pgPersistTimer = null;
+let pgPersistInFlight = false;
+
+function getPgConfig(overrideDb) {
+  return {
+    host: process.env.PGHOST || process.env.PG_HOST || '192.168.30.47',
+    port: Number(process.env.PGPORT || process.env.PG_PORT || 5432),
+    database: overrideDb || process.env.PGDATABASE || process.env.PG_DB || 'bd_cdp_cmds',
+    user: process.env.PGUSER || process.env.PG_USER || 'cmds_admin',
+    password: process.env.PGPASSWORD || process.env.PG_PASS || '',
+    ssl: String(process.env.PGSSL || '').toLowerCase() === 'true' ? { rejectUnauthorized: false } : false,
+    connectionTimeoutMillis: 4000
+  };
+}
+
 function saveJsonStore() {
   const tmpPath = `${STORE_PATH}.tmp`;
   fs.writeFileSync(tmpPath, JSON.stringify(store, null, 2), 'utf8');
   fs.renameSync(tmpPath, STORE_PATH);
+
+  // Persistir en PostgreSQL centralizado (192.168.30.47) cuando esté activo
+  if (pgPool && dbMode === 'POSTGRESQL_18') {
+    schedulePgPersist();
+  }
+}
+
+function schedulePgPersist() {
+  if (pgPersistTimer) clearTimeout(pgPersistTimer);
+  pgPersistTimer = setTimeout(() => {
+    persistStoreToPostgres().catch(err => {
+      console.error('⚠️ Error sincronizando cambios a PostgreSQL:', err.message);
+    });
+  }, 150);
+}
+
+async function persistStoreToPostgres() {
+  if (!pgPool || !store || pgPersistInFlight) return;
+  pgPersistInFlight = true;
+  const client = await pgPool.connect();
+  try {
+    await client.query('BEGIN');
+    // 1. Estado atómico completo (garantiza recuperación exacta sin pérdida)
+    await client.query(
+      `INSERT INTO cdp_app_state (id, payload, updated_at)
+       VALUES (1, $1::jsonb, NOW())
+       ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()`,
+      [JSON.stringify(store)]
+    );
+
+    // 2. Sincronizar tablas relacionales principales para consultas SQL / BI / auditoría
+    const cfg = store.configuracion || DEFAULT_CONFIG;
+    await client.query(
+      `INSERT INTO cdp_configuracion_institucional (id, nombre_entidad, codigo_estado_id, url_codificador, direccion_pie, fono_pie, sitio_web, anio_activo)
+       VALUES (1, $1, $2, $3, $4, $5, $6, $7)
+       ON CONFLICT (id) DO UPDATE SET
+         nombre_entidad = EXCLUDED.nombre_entidad,
+         codigo_estado_id = EXCLUDED.codigo_estado_id,
+         url_codificador = EXCLUDED.url_codificador,
+         direccion_pie = EXCLUDED.direccion_pie,
+         fono_pie = EXCLUDED.fono_pie,
+         sitio_web = EXCLUDED.sitio_web,
+         anio_activo = EXCLUDED.anio_activo`,
+      [cfg.nombre_entidad, cfg.codigo_estado_id, cfg.url_codificador || '', cfg.direccion_pie || '', cfg.fono_pie || '', cfg.sitio_web || '', Number(cfg.anio_activo || 2027)]
+    );
+
+    // Refrescar tablas relacionales en orden de dependencias
+    await client.query('DELETE FROM cdp_historial');
+    await client.query('DELETE FROM cdp_movimientos_ppto');
+    await client.query('DELETE FROM cdp_modificaciones_ppto');
+    await client.query('DELETE FROM cdp_certificados');
+    await client.query('DELETE FROM cdp_presupuestos');
+    await client.query('DELETE FROM cdp_pac_items');
+    await client.query('DELETE FROM cdp_imputaciones');
+    await client.query('DELETE FROM cdp_lineas_financiamiento');
+    await client.query('DELETE FROM cdp_departamentos');
+    await client.query('DELETE FROM cdp_firmantes');
+    await client.query('DELETE FROM cdp_usuarios');
+
+    for (const f of store.firmantes || []) {
+      await client.query(
+        `INSERT INTO cdp_firmantes (id, rut, nombre_completo, cargo, calidad_juridica, decreto_delegacion, es_titular, activo)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+        [f.id, f.rut || '', f.nombre_completo, f.cargo, f.calidad_juridica, f.decreto_delegacion || '', !!f.es_titular, !!f.activo]
+      );
+    }
+
+    for (const d of store.departamentos || []) {
+      await client.query(
+        `INSERT INTO cdp_departamentos (id, codigo, nombre, sector, jefe_nombre, correo, activo)
+         VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+        [d.id, d.codigo, d.nombre, d.sector, d.jefe_nombre || '', d.correo || '', !!d.activo]
+      );
+    }
+
+    for (const l of store.lineas_financiamiento || []) {
+      await client.query(
+        `INSERT INTO cdp_lineas_financiamiento (id, codigo, nombre, sector, descripcion, activo)
+         VALUES ($1,$2,$3,$4,$5,$6)`,
+        [l.id, l.codigo, l.nombre, l.sector, l.descripcion || '', !!l.activo]
+      );
+    }
+
+    for (const i of store.imputaciones || []) {
+      await client.query(
+        `INSERT INTO cdp_imputaciones (id, subtitulo, item, asignacion, subasignacion, codigo_completo, nombre, cod_gasto_mp, activo)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+        [i.id, i.subtitulo, i.item, i.asignacion || '', i.subasignacion || '', i.codigo_completo, i.nombre, i.cod_gasto_mp || null, !!i.activo]
+      );
+    }
+
+    for (const p of store.presupuestos || []) {
+      await client.query(
+        `INSERT INTO cdp_presupuestos (id, anio, linea_financiamiento_id, imputacion_id, monto_inicial, modificaciones_netas, monto_reservado, monto_comprometido, estado, observacion, created_at, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+        [p.id, p.anio, p.linea_financiamiento_id, p.imputacion_id, p.monto_inicial, p.modificaciones_netas || 0, p.monto_reservado || 0, p.monto_comprometido || 0, p.estado || 'VIGENTE', p.observacion || '', p.created_at || new Date().toISOString(), p.updated_at || new Date().toISOString()]
+      );
+    }
+
+    for (const pac of store.pac_items || []) {
+      await client.query(
+        `INSERT INTO cdp_pac_items (id, anio, linea_pac, producto_servicio, cantidad, monto_estimado, cantidad_oc, imputacion_codigo, imputacion_nombre, subtitulo, cod_gasto_mp, linea_financiamiento_id, tipo_compra, cod_tipo_compra, comentario, activo)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+        [pac.id, pac.anio, pac.linea_pac, pac.producto_servicio, pac.cantidad || 1, pac.monto_estimado || 0, pac.cantidad_oc || 1, pac.imputacion_codigo, pac.imputacion_nombre || '', pac.subtitulo || '', pac.cod_gasto_mp || null, pac.linea_financiamiento_id || null, pac.tipo_compra || '', pac.cod_tipo_compra || null, pac.comentario || '', pac.activo !== false]
+      );
+    }
+
+    for (const m of store.modificaciones_ppto || []) {
+      await client.query(
+        `INSERT INTO cdp_modificaciones_ppto (id, presupuesto_id, tipo, monto, documento_respaldo, fecha_modificacion, observacion, usuario_id, created_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+        [m.id, m.presupuesto_id, m.tipo, m.monto, m.documento_respaldo || '', m.fecha_modificacion || new Date().toISOString().slice(0, 10), m.observacion || '', m.usuario_id || null, m.created_at || new Date().toISOString()]
+      );
+    }
+
+    for (const c of store.certificados || []) {
+      await client.query(
+        `INSERT INTO cdp_certificados (id, anio, numero_correlativo, codigo_certificado, codigo_verificacion, formato_cgr, presupuesto_id, linea_financiamiento_id, imputacion_id, departamento_id, pac_item_id, nombre_proyecto, monto_solicitado, glosa, informacion_adicional, orden_compra, monto_oc, tipo_codigo_inversion, codigo_inversion, monto_maximo_anio, compromisos_futuros_json, total_compromisos_futuros, snapshot_monto_total, snapshot_comprometido_previo, snapshot_monto_acto, snapshot_saldo_final, snapshot_imputacion_texto, snapshot_entidad_nombre, snapshot_entidad_id_estado, firmante_id, snapshot_firmante_nombre, snapshot_firmante_cargo, snapshot_firmante_calidad, estado, solicitante_id, fecha_solicitud, revisor_ppto_id, fecha_revision_ppto, observacion_ppto, aprobador_daf_id, fecha_emision, observacion_daf, motivo_anulacion, anulado_por_id, fecha_anulacion)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21::jsonb,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,$43,$44,$45)`,
+        [c.id, c.anio, c.numero_correlativo || null, c.codigo_certificado || null, c.codigo_verificacion || null, c.formato_cgr, c.presupuesto_id, c.linea_financiamiento_id, c.imputacion_id, c.departamento_id, c.pac_item_id || null, c.nombre_proyecto, c.monto_solicitado, c.glosa || '', c.informacion_adicional || '', c.orden_compra || '', c.monto_oc || null, c.tipo_codigo_inversion || null, c.codigo_inversion || null, c.monto_maximo_anio || null, JSON.stringify(c.compromisos_futuros_json || []), c.total_compromisos_futuros || 0, c.snapshot_monto_total ?? null, c.snapshot_comprometido_previo ?? null, c.snapshot_monto_acto ?? null, c.snapshot_saldo_final ?? null, c.snapshot_imputacion_texto || null, c.snapshot_entidad_nombre || null, c.snapshot_entidad_id_estado || null, c.firmante_id || null, c.snapshot_firmante_nombre || null, c.snapshot_firmante_cargo || null, c.snapshot_firmante_calidad || null, c.estado, c.solicitante_id || null, c.fecha_solicitud || new Date().toISOString(), c.revisor_ppto_id || null, c.fecha_revision_ppto || null, c.observacion_ppto || '', c.aprobador_daf_id || null, c.fecha_emision || null, c.observacion_daf || '', c.motivo_anulacion || '', c.anulado_por_id || null, c.fecha_anulacion || null]
+      );
+    }
+
+    for (const mv of store.movimientos_ppto || []) {
+      await client.query(
+        `INSERT INTO cdp_movimientos_ppto (id, presupuesto_id, cdp_id, tipo_movimiento, monto, saldo_resultante, usuario_id, usuario_nombre, detalle, created_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+        [mv.id, mv.presupuesto_id, mv.cdp_id || null, mv.tipo_movimiento, mv.monto, mv.saldo_resultante, mv.usuario_id || null, mv.usuario_nombre || '', mv.detalle || '', mv.created_at || new Date().toISOString()]
+      );
+    }
+
+    for (const h of store.historial || []) {
+      await client.query(
+        `INSERT INTO cdp_historial (id, cdp_id, estado_anterior, estado_nuevo, usuario_id, usuario_nombre, observacion, created_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+        [h.id, h.cdp_id, h.estado_anterior || null, h.estado_nuevo, h.usuario_id || null, h.usuario_nombre || '', h.observacion || '', h.created_at || new Date().toISOString()]
+      );
+    }
+
+    for (const u of store.usuarios || []) {
+      await client.query(
+        `INSERT INTO cdp_usuarios (id, username, email, rut, nombre, cargo, departamento_id, password_hash, rol, debe_cambiar_clave, intentos_fallidos, bloqueado_hasta, activo, created_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+        [u.id, u.username, u.email, u.rut || '', u.nombre, u.cargo || '', u.departamento_id || null, u.password_hash, u.rol, !!u.debe_cambiar_clave, Number(u.intentos_fallidos || 0), u.bloqueado_hasta || null, !!u.activo, u.created_at || new Date().toISOString()]
+      );
+    }
+
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+    pgPersistInFlight = false;
+  }
+}
+
+async function ensureDatabaseExists(cfg) {
+  const targetDb = cfg.database;
+  const adminClient = new Client({ ...cfg, database: 'postgres' });
+  try {
+    await adminClient.connect();
+    const check = await adminClient.query('SELECT 1 FROM pg_database WHERE datname = $1', [targetDb]);
+    if (check.rowCount === 0) {
+      if (!/^[a-zA-Z0-9_]+$/.test(targetDb)) {
+        throw new Error(`Nombre de base de datos inválido: ${targetDb}`);
+      }
+      await adminClient.query(`CREATE DATABASE ${targetDb}`);
+      console.log(`✅ Base de datos PostgreSQL '${targetDb}' creada automáticamente en ${cfg.host}.`);
+    }
+  } finally {
+    await adminClient.end().catch(() => {});
+  }
 }
 
 async function initDatabase() {
   loadJsonStore();
 
   if (String(process.env.PG_ENABLED || '').toLowerCase() === 'true') {
+    const cfg = getPgConfig();
     try {
-      pgPool = new Pool({
-        host: process.env.PGHOST || '192.168.30.47',
-        port: Number(process.env.PGPORT || 5432),
-        database: process.env.PGDATABASE || 'bd_cdp_cmds',
-        user: process.env.PGUSER || 'postgres',
-        password: process.env.PGPASSWORD || '',
-        ssl: String(process.env.PGSSL || '').toLowerCase() === 'true' ? { rejectUnauthorized: false } : false,
-        connectionTimeoutMillis: 3000
-      });
+      await ensureDatabaseExists(cfg);
+      pgPool = new Pool(cfg);
       await pgPool.query('SELECT 1');
       await ensurePostgresTables(pgPool);
+
+      // Si ya existe estado guardado en PostgreSQL, cargarlo como fuente de verdad
+      const snap = await pgPool.query('SELECT payload FROM cdp_app_state WHERE id = 1');
+      if (snap.rowCount > 0 && snap.rows[0].payload) {
+        store = snap.rows[0].payload;
+        if (!store.correlativos) store.correlativos = {};
+        if (!store.adjuntos) store.adjuntos = [];
+        syncPacSeedIntoStore(store);
+        const tmpPath = `${STORE_PATH}.tmp`;
+        fs.writeFileSync(tmpPath, JSON.stringify(store, null, 2), 'utf8');
+        fs.renameSync(tmpPath, STORE_PATH);
+        console.log(`✅ Estado cargado desde PostgreSQL (${cfg.host}:${cfg.port}/${cfg.database}).`);
+      } else {
+        // Primera ejecución en PostgreSQL: sembrar estado inicial completo
+        await persistStoreToPostgres();
+        console.log(`✅ Semilla inicial (incluyendo PAC 2027) sincronizada hacia PostgreSQL (${cfg.host}:${cfg.port}/${cfg.database}).`);
+      }
+
       dbMode = 'POSTGRESQL_18';
-      console.log(`✅ Conectado a PostgreSQL (${process.env.PGHOST}/${process.env.PGDATABASE})`);
+      console.log(`✅ Conectado a PostgreSQL (${cfg.host}:${cfg.port}/${cfg.database}) — Persistencia activa.`);
     } catch (err) {
       console.warn(`⚠️ PostgreSQL no disponible (${err.message}). Operando en modo respaldo local JSON (${STORE_PATH}).`);
       pgPool = null;
@@ -355,6 +555,11 @@ async function initDatabase() {
 
 async function ensurePostgresTables(pool) {
   await pool.query(`
+    CREATE TABLE IF NOT EXISTS cdp_app_state (
+      id INTEGER PRIMARY KEY,
+      payload JSONB NOT NULL,
+      updated_at TIMESTAMP DEFAULT NOW()
+    );
     CREATE TABLE IF NOT EXISTS cdp_configuracion_institucional (
       id INTEGER PRIMARY KEY,
       nombre_entidad VARCHAR(250) NOT NULL,
@@ -396,10 +601,30 @@ async function ensurePostgresTables(pool) {
       id SERIAL PRIMARY KEY,
       subtitulo VARCHAR(10) NOT NULL,
       item VARCHAR(10) NOT NULL,
-      asignacion VARCHAR(10) NOT NULL,
+      asignacion VARCHAR(10) DEFAULT '',
       subasignacion VARCHAR(10) DEFAULT '',
       codigo_completo VARCHAR(40) UNIQUE NOT NULL,
       nombre VARCHAR(250) NOT NULL,
+      cod_gasto_mp INTEGER,
+      activo BOOLEAN DEFAULT TRUE
+    );
+    ALTER TABLE cdp_imputaciones ADD COLUMN IF NOT EXISTS cod_gasto_mp INTEGER;
+    CREATE TABLE IF NOT EXISTS cdp_pac_items (
+      id SERIAL PRIMARY KEY,
+      anio INTEGER NOT NULL,
+      linea_pac INTEGER NOT NULL,
+      producto_servicio VARCHAR(400) NOT NULL,
+      cantidad INTEGER DEFAULT 1,
+      monto_estimado NUMERIC(18,0) DEFAULT 0,
+      cantidad_oc INTEGER DEFAULT 1,
+      imputacion_codigo VARCHAR(40),
+      imputacion_nombre VARCHAR(250),
+      subtitulo VARCHAR(10),
+      cod_gasto_mp INTEGER,
+      linea_financiamiento_id INTEGER,
+      tipo_compra VARCHAR(120),
+      cod_tipo_compra INTEGER,
+      comentario TEXT,
       activo BOOLEAN DEFAULT TRUE
     );
     CREATE TABLE IF NOT EXISTS cdp_presupuestos (
@@ -439,6 +664,7 @@ async function ensurePostgresTables(pool) {
       linea_financiamiento_id INTEGER NOT NULL,
       imputacion_id INTEGER NOT NULL,
       departamento_id INTEGER NOT NULL,
+      pac_item_id INTEGER,
       nombre_proyecto VARCHAR(300) NOT NULL,
       monto_solicitado NUMERIC(18,0) NOT NULL,
       glosa TEXT,
@@ -512,6 +738,7 @@ async function ensurePostgresTables(pool) {
       activo BOOLEAN DEFAULT TRUE,
       created_at TIMESTAMP DEFAULT NOW()
     );
+    ALTER TABLE cdp_certificados ADD COLUMN IF NOT EXISTS pac_item_id INTEGER;
   `);
 }
 
