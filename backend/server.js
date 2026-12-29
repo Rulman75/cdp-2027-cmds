@@ -745,7 +745,9 @@ app.put('/api/mantenedores/configuracion', authenticateToken, requireRoles(ROLES
   if (smtp_port !== undefined) store.configuracion.smtp_port = Number(smtp_port || 587);
   if (smtp_secure !== undefined) store.configuracion.smtp_secure = !!smtp_secure;
   if (smtp_user !== undefined) store.configuracion.smtp_user = String(smtp_user).trim();
-  if (smtp_pass !== undefined && String(smtp_pass).trim() !== '') store.configuracion.smtp_pass = String(smtp_pass);
+  if (smtp_pass !== undefined && String(smtp_pass).trim() !== '' && String(smtp_pass).trim() !== '********') {
+    store.configuracion.smtp_pass = String(smtp_pass);
+  }
   if (correo_presupuesto !== undefined) store.configuracion.correo_presupuesto = String(correo_presupuesto).trim();
   if (correo_daf !== undefined) store.configuracion.correo_daf = String(correo_daf).trim();
   saveJsonStore();

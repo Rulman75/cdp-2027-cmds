@@ -46,29 +46,49 @@ function getSmtpConfig(store) {
   };
 }
 
-async function sendEmailIfConfigured(store, toList, subject, html) {
+async function sendEmailIfConfigured(store, toList, subject, html, evento = '') {
   const smtp = getSmtpConfig(store);
-  const cleanTo = [...new Set(toList.filter(e => e && String(e).includes('@')).map(e => String(e).trim()))];
+  const cleanTo = [...new Set(toList.filter(e => e && String(e).includes('@')).map(e => String(e).trim().toLowerCase()))];
   if (!smtp.enabled || !smtp.user || !smtp.pass || cleanTo.length === 0) {
+    console.log(`ℹ️ [CDP-MAIL] Omitido (${evento}): enabled=${smtp.enabled}, user=${!!smtp.user}, pass=${!!smtp.pass}, destinatarios=${cleanTo.length}`);
     return { sent: false, reason: 'SMTP no habilitado o sin destinatarios' };
   }
+  const transporter = nodemailer.createTransport({
+    host: smtp.host,
+    port: smtp.port,
+    secure: smtp.secure,
+    auth: { user: smtp.user, pass: smtp.pass },
+    tls: { ciphers: 'SSLv3', rejectUnauthorized: false }
+  });
   try {
-    const transporter = nodemailer.createTransport({
-      host: smtp.host,
-      port: smtp.port,
-      secure: smtp.secure,
-      auth: { user: smtp.user, pass: smtp.pass },
-      tls: { ciphers: 'SSLv3', rejectUnauthorized: false }
-    });
     await transporter.sendMail({
       from: `"CMDS Sistema CDP-2027" <${smtp.user}>`,
       to: cleanTo.join(', '),
       subject,
       html
     });
+    console.log(`📧 [CDP-MAIL] Enviado (${evento}) a: ${cleanTo.join(', ')}`);
     return { sent: true, to: cleanTo };
   } catch (err) {
-    console.warn('⚠️ Error enviando correo SMTP:', err.message);
+    console.warn(`⚠️ [CDP-MAIL] Error envío grupal (${evento}): ${err.message}. Reintentando envío individual...`);
+    const sentTo = [];
+    for (const addr of cleanTo) {
+      try {
+        await transporter.sendMail({
+          from: `"CMDS Sistema CDP-2027" <${smtp.user}>`,
+          to: addr,
+          subject,
+          html
+        });
+        sentTo.push(addr);
+      } catch (e2) {
+        console.warn(`⚠️ [CDP-MAIL] Falló envío individual a ${addr}: ${e2.message}`);
+      }
+    }
+    if (sentTo.length > 0) {
+      console.log(`📧 [CDP-MAIL] Enviado individualmente (${evento}) a: ${sentTo.join(', ')}`);
+      return { sent: true, to: sentTo };
+    }
     return { sent: false, reason: err.message };
   }
 }
@@ -229,7 +249,7 @@ function notifyWorkflowEvent(evento, cdp, actorNombre, observacion = '') {
 
   // Envío asíncrono no bloqueante por correo SMTP (si está habilitado)
   const html = buildEmailHtml({ titulo, subtitulo, cdp, observacion, urlSistema });
-  sendEmailIfConfigured(store, targetEmails, `[CDP-2027 CMDS] ${titulo}`, html).catch(() => {});
+  sendEmailIfConfigured(store, targetEmails, `[CDP-2027 CMDS] ${titulo}`, html, evento).catch(() => {});
 }
 
 module.exports = {
