@@ -167,6 +167,7 @@ function buildInitialStore() {
     historial: [],
     adjuntos: [],
     pac_items: [],
+    audit_logs: [],
     usuarios,
     correlativos: {} // { "2027": 0 }
   };
@@ -304,6 +305,7 @@ function loadJsonStore() {
       store = JSON.parse(raw);
       if (!store.correlativos) store.correlativos = {};
       if (!store.adjuntos) store.adjuntos = [];
+      if (!Array.isArray(store.audit_logs)) store.audit_logs = [];
       if (syncPacSeedIntoStore(store)) {
         saveJsonStore();
       }

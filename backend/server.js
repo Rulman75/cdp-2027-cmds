@@ -25,6 +25,7 @@ const {
 const {
   ROLES,
   evaluatePasswordPolicy,
+  generateSecurePassword,
   signToken,
   authenticateToken,
   requireRoles
@@ -35,8 +36,93 @@ const { generateCdpPdfBuffer } = require('./services/pdfGenerator');
 const app = express();
 const PORT = Number(process.env.PORT || 3010);
 
-app.use(cors());
+app.disable('x-powered-by');
+app.set('trust proxy', 1);
+
+// Cabeceras de seguridad HTTP (estándar OWASP)
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  if (req.secure || req.headers['x-forwarded-proto'] === 'https') {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
+  next();
+});
+
+// CORS restringido a orígenes autorizados
+const allowedOrigins = (process.env.CORS_ORIGINS || process.env.APP_PUBLIC_URL || '')
+  .split(',')
+  .map(s => s.trim())
+  .filter(Boolean);
+
+app.use(cors({
+  origin: (origin, cb) => {
+    if (!origin) return cb(null, true);
+    if (origin.startsWith('http://localhost:') || origin.startsWith('http://127.0.0.1:')) return cb(null, true);
+    if (allowedOrigins.length === 0 || allowedOrigins.includes(origin)) return cb(null, true);
+    return cb(new Error('Origen no permitido por política CORS.'));
+  },
+  credentials: true
+}));
 app.use(express.json({ limit: '15mb' }));
+
+// Rate Limiter en memoria (anti fuerza bruta y anti-enumeración)
+function createRateLimiter({ windowMs, max, message }) {
+  const hits = new Map();
+  setInterval(() => {
+    const now = Date.now();
+    for (const [k, v] of hits.entries()) {
+      if (v.resetAt <= now) hits.delete(k);
+    }
+  }, Math.min(windowMs, 60000)).unref();
+
+  return (req, res, next) => {
+    const ip = req.ip || req.socket?.remoteAddress || 'unknown';
+    const now = Date.now();
+    const rec = hits.get(ip);
+    if (!rec || rec.resetAt <= now) {
+      hits.set(ip, { count: 1, resetAt: now + windowMs });
+      return next();
+    }
+    rec.count += 1;
+    if (rec.count > max) {
+      return res.status(429).json({ status: 'error', message });
+    }
+    next();
+  };
+}
+
+const loginRateLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  message: 'Demasiados intentos de inicio de sesión desde esta IP. Intente nuevamente en 15 minutos.'
+});
+
+const verifyRateLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 60,
+  message: 'Límite de consultas excedido. Intente nuevamente en unos minutos.'
+});
+
+function logSecurityEvent(req, { accion, usuario, detalle, nivel = 'INFO' }) {
+  try {
+    const store = getStore();
+    if (!Array.isArray(store.audit_logs)) store.audit_logs = [];
+    store.audit_logs.unshift({
+      id: nextId(store.audit_logs),
+      fecha: new Date().toISOString(),
+      ip: req.ip || req.socket?.remoteAddress || '-',
+      accion,
+      usuario: usuario || req.user?.username || 'anonimo',
+      nivel,
+      detalle
+    });
+    if (store.audit_logs.length > 500) store.audit_logs = store.audit_logs.slice(0, 500);
+    saveJsonStore();
+  } catch {}
+}
 
 // Carpeta de respaldos adjuntos
 const UPLOADS_DIR = path.join(__dirname, 'uploads');
@@ -44,6 +130,7 @@ if (!fs.existsSync(UPLOADS_DIR)) {
   fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 }
 
+const ALLOWED_EXTENSIONS = new Set(['.pdf', '.png', '.jpg', '.jpeg', '.xlsx', '.xls', '.docx', '.doc', '.csv']);
 const uploadMemory = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
 const uploadDisk = multer({
   storage: multer.diskStorage({
@@ -53,7 +140,14 @@ const uploadDisk = multer({
       cb(null, `${Date.now()}_${safe}`);
     }
   }),
-  limits: { fileSize: 15 * 1024 * 1024 }
+  limits: { fileSize: 15 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    if (!ALLOWED_EXTENSIONS.has(ext)) {
+      return cb(new Error(`Tipo de archivo no permitido (${ext}). Solo se aceptan PDF, imágenes, Excel, Word o CSV.`));
+    }
+    cb(null, true);
+  }
 });
 
 // ============================================================================
@@ -71,7 +165,7 @@ app.get('/api/health', (_req, res) => {
   });
 });
 
-app.get('/api/cdp/verificar/:codigo', (req, res) => {
+app.get('/api/cdp/verificar/:codigo', verifyRateLimiter, (req, res) => {
   const store = getStore();
   const code = String(req.params.codigo || '').trim().toUpperCase();
   const cdp = store.certificados.find(
@@ -117,7 +211,7 @@ app.get('/api/cdp/verificar/:codigo', (req, res) => {
 // ============================================================================
 // AUTHENTICATION
 // ============================================================================
-app.post('/api/auth/login', async (req, res) => {
+app.post('/api/auth/login', loginRateLimiter, async (req, res) => {
   try {
     const store = getStore();
     const { username, password } = req.body || {};
@@ -134,10 +228,12 @@ app.post('/api/auth/login', async (req, res) => {
     );
 
     if (!user || !user.activo) {
+      logSecurityEvent(req, { accion: 'LOGIN_FALLIDO', usuario: identifier, nivel: 'WARN', detalle: 'Usuario inexistente o inactivo.' });
       return res.status(401).json({ status: 'error', message: 'Credenciales inválidas o usuario inactivo.' });
     }
 
     if (user.bloqueado_hasta && new Date(user.bloqueado_hasta) > new Date()) {
+      logSecurityEvent(req, { accion: 'LOGIN_BLOQUEADO', usuario: user.username, nivel: 'WARN', detalle: 'Intento sobre cuenta bloqueada.' });
       return res.status(423).json({
         status: 'error',
         message: 'Cuenta bloqueada temporalmente por múltiples intentos fallidos. Intente en unos minutos.'
@@ -149,6 +245,9 @@ app.post('/api/auth/login', async (req, res) => {
       user.intentos_fallidos = Number(user.intentos_fallidos || 0) + 1;
       if (user.intentos_fallidos >= 5) {
         user.bloqueado_hasta = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+        logSecurityEvent(req, { accion: 'CUENTA_BLOQUEADA', usuario: user.username, nivel: 'ALERT', detalle: 'Bloqueo 15 min tras 5 intentos fallidos.' });
+      } else {
+        logSecurityEvent(req, { accion: 'LOGIN_FALLIDO', usuario: user.username, nivel: 'WARN', detalle: `Contraseña incorrecta (intento ${user.intentos_fallidos}/5).` });
       }
       saveJsonStore();
       return res.status(401).json({ status: 'error', message: 'Usuario o contraseña incorrectos.' });
@@ -156,6 +255,7 @@ app.post('/api/auth/login', async (req, res) => {
 
     user.intentos_fallidos = 0;
     user.bloqueado_hasta = null;
+    logSecurityEvent(req, { accion: 'LOGIN_EXITOSO', usuario: user.username, nivel: 'INFO', detalle: `Inicio de sesión (${user.rol}).` });
     saveJsonStore();
 
     const token = signToken(user);
@@ -218,6 +318,7 @@ app.post('/api/auth/change-password', authenticateToken, async (req, res) => {
 
     user.password_hash = await bcrypt.hash(String(newPassword), 10);
     user.debe_cambiar_clave = false;
+    logSecurityEvent(req, { accion: 'CAMBIO_CLAVE', usuario: user.username, nivel: 'INFO', detalle: 'Usuario actualizó su propia contraseña.' });
     saveJsonStore();
 
     res.json({ status: 'ok', message: 'Contraseña actualizada correctamente.' });
@@ -671,7 +772,7 @@ app.post('/api/mantenedores/usuarios', authenticateToken, requireRoles(ROLES.ADM
     if (store.usuarios.some(u => u.username.toLowerCase() === String(username).trim().toLowerCase() || u.email.toLowerCase() === String(email).trim().toLowerCase())) {
       return res.status(409).json({ status: 'error', message: 'Ya existe un usuario con ese nombre o correo.' });
     }
-    const pwd = password || 'CmdsCdp#2027!';
+    const pwd = password || generateSecurePassword(14);
     const policy = evaluatePasswordPolicy(pwd);
     if (!policy.valid) return res.status(400).json({ status: 'error', message: policy.firstError });
 
@@ -683,7 +784,7 @@ app.post('/api/mantenedores/usuarios', authenticateToken, requireRoles(ROLES.ADM
       nombre: String(nombre).trim(),
       cargo: String(cargo || '').trim(),
       departamento_id: departamento_id ? Number(departamento_id) : null,
-      password_hash: await bcrypt.hash(pwd, 10),
+      password_hash: await bcrypt.hash(pwd, 12),
       rol,
       debe_cambiar_clave: true,
       intentos_fallidos: 0,
@@ -692,8 +793,14 @@ app.post('/api/mantenedores/usuarios', authenticateToken, requireRoles(ROLES.ADM
       created_at: new Date().toISOString()
     };
     store.usuarios.push(nuevo);
+    logSecurityEvent(req, { accion: 'USUARIO_CREADO', detalle: `Creado usuario '${nuevo.username}' con perfil ${nuevo.rol}.` });
     saveJsonStore();
-    res.status(201).json({ status: 'ok', message: 'Usuario creado correctamente.', id: nuevo.id });
+    res.status(201).json({
+      status: 'ok',
+      message: 'Usuario creado correctamente. Debe cambiar su contraseña al iniciar sesión.',
+      id: nuevo.id,
+      temporaryPassword: pwd
+    });
   } catch (err) {
     res.status(500).json({ status: 'error', message: err.message });
   }
@@ -745,6 +852,36 @@ app.delete('/api/mantenedores/usuarios/:id', authenticateToken, requireRoles(ROL
   store.usuarios.splice(idx, 1);
   saveJsonStore();
   res.json({ status: 'ok', message: 'Usuario eliminado correctamente.' });
+});
+
+// Reseteo criptográfico de contraseña en 1 clic (Admin)
+app.post('/api/mantenedores/usuarios/:id/reset-password', authenticateToken, requireRoles(ROLES.ADMIN_SISTEMA), async (req, res) => {
+  try {
+    const store = getStore();
+    const u = store.usuarios.find(x => x.id === Number(req.params.id));
+    if (!u) return res.status(404).json({ status: 'error', message: 'Usuario no encontrado.' });
+    const tempPwd = generateSecurePassword(14);
+    u.password_hash = await bcrypt.hash(tempPwd, 12);
+    u.debe_cambiar_clave = true;
+    u.intentos_fallidos = 0;
+    u.bloqueado_hasta = null;
+    logSecurityEvent(req, { accion: 'RESET_CLAVE_ADMIN', nivel: 'WARN', detalle: `Contraseña reseteada y cuenta desbloqueada para '${u.username}'.` });
+    saveJsonStore();
+    res.json({
+      status: 'ok',
+      temporaryPassword: tempPwd,
+      message: `Contraseña temporal generada para '${u.username}'. El usuario deberá cambiarla al iniciar sesión.`
+    });
+  } catch (err) {
+    res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
+// Auditoría de Seguridad (solo ADMIN_SISTEMA y DAF)
+app.get('/api/auditoria', authenticateToken, requireRoles(ROLES.ADMIN_SISTEMA, ROLES.DAF), (req, res) => {
+  const store = getStore();
+  const limit = Math.min(200, Number(req.query.limit || 100));
+  res.json({ status: 'ok', data: (store.audit_logs || []).slice(0, limit) });
 });
 
 // ============================================================================
@@ -1015,6 +1152,13 @@ app.get('/api/cdp', authenticateToken, (req, res) => {
   const store = getStore();
   let list = store.certificados.map(enrichCertificado);
 
+  // Control de alcance RBAC: perfil SOLICITANTE solo ve sus solicitudes o las de su Departamento
+  if (req.user.rol === ROLES.SOLICITANTE) {
+    list = list.filter(
+      c => c.solicitante_id === req.user.id || (req.user.departamento_id && c.departamento_id === req.user.departamento_id)
+    );
+  }
+
   if (req.query.anio) list = list.filter(c => c.anio === Number(req.query.anio));
   if (req.query.estado) list = list.filter(c => c.estado === String(req.query.estado));
   if (req.query.linea_id) list = list.filter(c => c.linea_financiamiento_id === Number(req.query.linea_id));
@@ -1038,6 +1182,13 @@ app.get('/api/cdp/:id', authenticateToken, (req, res) => {
   const store = getStore();
   const cdp = store.certificados.find(c => c.id === Number(req.params.id));
   if (!cdp) return res.status(404).json({ status: 'error', message: 'CDP no encontrado.' });
+  if (
+    req.user.rol === ROLES.SOLICITANTE &&
+    cdp.solicitante_id !== req.user.id &&
+    (!req.user.departamento_id || cdp.departamento_id !== req.user.departamento_id)
+  ) {
+    return res.status(403).json({ status: 'error', message: 'No tiene permisos para consultar CDPs de otro departamento.' });
+  }
   const historial = store.historial.filter(h => h.cdp_id === cdp.id).sort((a, b) => b.id - a.id);
   const adjuntos = store.adjuntos.filter(a => a.cdp_id === cdp.id);
   res.json({ status: 'ok', data: enrichCertificado(cdp), historial, adjuntos });

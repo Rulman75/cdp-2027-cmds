@@ -1,7 +1,24 @@
+const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 
 const JWT_SECRET = process.env.JWT_SECRET || 'cmds_cdp_2027_jwt_secret_local_dev_seguro';
-const JWT_EXPIRES_IN = '12h';
+const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '8h';
+
+function generateSecurePassword(length = 14) {
+  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const lower = 'abcdefghijkmnopqrstuvwxyz';
+  const digits = '23456789';
+  const symbols = '!@#$%*?';
+  const all = upper + lower + digits + symbols;
+  const pick = set => set[crypto.randomInt(0, set.length)];
+  const chars = [pick(upper), pick(lower), pick(digits), pick(symbols)];
+  while (chars.length < length) chars.push(pick(all));
+  for (let i = chars.length - 1; i > 0; i--) {
+    const j = crypto.randomInt(0, i + 1);
+    [chars[i], chars[j]] = [chars[j], chars[i]];
+  }
+  return chars.join('');
+}
 
 const ROLES = {
   ADMIN_SISTEMA: 'ADMIN_SISTEMA',
@@ -46,7 +63,7 @@ function signToken(user) {
 
 function authenticateToken(req, res, next) {
   const authHeader = req.headers['authorization'] || '';
-  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : req.query.token || null;
+  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null;
   if (!token) {
     return res.status(401).json({ status: 'error', message: 'Sesión no autenticada. Inicie sesión nuevamente.' });
   }
@@ -78,6 +95,7 @@ module.exports = {
   JWT_SECRET,
   ROLES,
   evaluatePasswordPolicy,
+  generateSecurePassword,
   signToken,
   authenticateToken,
   requireRoles

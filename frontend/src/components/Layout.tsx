@@ -68,6 +68,7 @@ export default function Layout({ anioActivo, onChangeAnio }: LayoutProps) {
 
   const canManage = user && ['ADMIN_SISTEMA', 'DAF', 'PRESUPUESTO'].includes(user.rol);
   const canAdmin = user && ['ADMIN_SISTEMA', 'DAF'].includes(user.rol);
+  const canSeeBudget = user && ['ADMIN_SISTEMA', 'DAF', 'PRESUPUESTO', 'VISUALIZADOR'].includes(user.rol);
 
   return (
     <div className="flex flex-col md:flex-row h-screen bg-[#f4f7f6] font-sans text-[#1e293b] print:bg-white print:h-auto">
@@ -191,7 +192,7 @@ export default function Layout({ anioActivo, onChangeAnio }: LayoutProps) {
                       isActive('/cdp') ? 'bg-[#39BABD] text-white font-bold' : 'text-blue-100 hover:bg-white/10'
                     }`}
                   >
-                    Bandeja y Visación CDP
+                    {user?.rol === 'SOLICITANTE' ? 'Mis Solicitudes CDP' : 'Bandeja y Visación CDP'}
                   </Link>
                   <Link
                     to="/verificar"
@@ -219,15 +220,17 @@ export default function Layout({ anioActivo, onChangeAnio }: LayoutProps) {
               </button>
               {menuPptoOpen && (
                 <div className="ml-4 pl-3 border-l border-white/20 space-y-1 mt-1 text-xs">
-                  <Link
-                    to="/presupuesto"
-                    onClick={() => setMobileOpen(false)}
-                    className={`block py-2 px-3 rounded-md transition-colors ${
-                      isActive('/presupuesto') ? 'bg-[#39BABD] text-white font-bold' : 'text-blue-100 hover:bg-white/10'
-                    }`}
-                  >
-                    Partidas, Modificaciones y Kardex
-                  </Link>
+                  {canSeeBudget && (
+                    <Link
+                      to="/presupuesto"
+                      onClick={() => setMobileOpen(false)}
+                      className={`block py-2 px-3 rounded-md transition-colors ${
+                        isActive('/presupuesto') ? 'bg-[#39BABD] text-white font-bold' : 'text-blue-100 hover:bg-white/10'
+                      }`}
+                    >
+                      Partidas, Modificaciones y Kardex
+                    </Link>
+                  )}
                   <Link
                     to="/pac"
                     onClick={() => setMobileOpen(false)}
