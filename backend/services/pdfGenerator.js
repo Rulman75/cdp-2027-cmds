@@ -221,7 +221,6 @@ async function generateCdpPdfBuffer(cdp, config) {
 
     // Recuadro Información adicional (opcional)
     const infoParts = [
-      `Línea de Financiamiento: ${cdp.linea_codigo ? `[${cdp.linea_codigo}] ` : ''}${cdp.linea_nombre || '-'}`,
       `Departamento / Unidad Solicitante: ${cdp.departamento_nombre || '-'}`
     ];
     if (cdp.glosa) infoParts.push(`Glosa: ${cdp.glosa}`);
