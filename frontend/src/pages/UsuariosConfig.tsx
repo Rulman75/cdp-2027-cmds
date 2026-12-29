@@ -411,8 +411,77 @@ export default function UsuariosConfig() {
           </div>
           <div className="flex justify-end">
             <button type="submit" className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#016098] text-white text-xs font-bold cursor-pointer">
-              <Save className="w-4 h-4" /> Guardar Parámetros CGR
+              <Save className="w-4 h-4" /> Guardar Parámetros CGR y Correo
             </button>
+          </div>
+
+          {/* Sección SMTP Microsoft 365 */}
+          <div className="pt-5 border-t border-slate-200 space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-extrabold text-[#016098]">Notificaciones por Correo Electrónico (SMTP Microsoft 365)</h3>
+                <p className="text-xs text-slate-500">
+                  Envía avisos automáticos a Presupuesto, DAF y la Unidad Requirente en cada cambio de etapa del flujo CDP.
+                </p>
+              </div>
+              <label className="flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={!!config.smtp_enabled}
+                  onChange={e => setConfig({ ...config, smtp_enabled: e.target.checked })}
+                  className="w-4 h-4 accent-[#016098]"
+                />
+                Activar Envío de Correos
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Servidor SMTP</label>
+                <input value={config.smtp_host || 'smtp.office365.com'} onChange={e => setConfig({ ...config, smtp_host: e.target.value })} className="w-full px-3 py-2 border rounded-lg" />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Puerto</label>
+                <input type="number" value={config.smtp_port || 587} onChange={e => setConfig({ ...config, smtp_port: Number(e.target.value) })} className="w-full px-3 py-2 border rounded-lg" />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Cuenta Remitente (Usuario SMTP)</label>
+                <input value={config.smtp_user || ''} onChange={e => setConfig({ ...config, smtp_user: e.target.value })} placeholder="notificaciones.daf@cmds.cl" className="w-full px-3 py-2 border rounded-lg" />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Contraseña SMTP (dejar vacío para mantener)</label>
+                <input type="password" value={config.smtp_pass === '********' ? '' : (config.smtp_pass || '')} onChange={e => setConfig({ ...config, smtp_pass: e.target.value })} placeholder="••••••••" className="w-full px-3 py-2 border rounded-lg" />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Correo Destino Área Presupuesto</label>
+                <input type="email" value={config.correo_presupuesto || ''} onChange={e => setConfig({ ...config, correo_presupuesto: e.target.value })} placeholder="presupuesto@cmds.cl" className="w-full px-3 py-2 border rounded-lg" />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Correo Destino DAF</label>
+                <input type="email" value={config.correo_daf || ''} onChange={e => setConfig({ ...config, correo_daf: e.target.value })} placeholder="daf@cmds.cl" className="w-full px-3 py-2 border rounded-lg" />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  setMsg(null);
+                  try {
+                    const res = await api.post('/mantenedores/configuracion/probar-correo', { destinatario: user?.email });
+                    setMsg({ type: 'ok', text: res.data.message });
+                  } catch (err: any) {
+                    setMsg({ type: 'err', text: err.response?.data?.message || 'Error probando SMTP.' });
+                  }
+                }}
+                className="px-4 py-2 rounded-lg border border-[#016098] text-[#016098] hover:bg-sky-50 text-xs font-bold cursor-pointer"
+              >
+                Enviar Correo de Prueba ({user?.email})
+              </button>
+              <button type="submit" className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#016098] text-white text-xs font-bold cursor-pointer">
+                <Save className="w-4 h-4" /> Guardar Configuración
+              </button>
+            </div>
           </div>
         </form>
       )}

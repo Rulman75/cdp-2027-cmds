@@ -33,6 +33,7 @@ export default function BandejaCdp({ anioActivo }: { anioActivo: number }) {
   const [firmanteId, setFirmanteId] = useState('');
   const [ocInput, setOcInput] = useState('');
   const [montoOcInput, setMontoOcInput] = useState('');
+  const [resubmitForm, setResubmitForm] = useState({ nombre_proyecto: '', monto_solicitado: '', glosa: '', informacion_adicional: '' });
   const [actionErr, setActionErr] = useState('');
 
   const fetchList = useCallback(async () => {
@@ -68,6 +69,12 @@ export default function BandejaCdp({ anioActivo }: { anioActivo: number }) {
     setActionErr('');
     setOcInput(cdp.orden_compra || '');
     setMontoOcInput(cdp.monto_oc ? String(cdp.monto_oc) : '');
+    setResubmitForm({
+      nombre_proyecto: cdp.nombre_proyecto || '',
+      monto_solicitado: String(cdp.monto_solicitado || ''),
+      glosa: cdp.glosa || '',
+      informacion_adicional: cdp.informacion_adicional || ''
+    });
     try {
       const res = await api.get(`/cdp/${cdp.id}`);
       setDetailData(res.data);
@@ -86,7 +93,7 @@ export default function BandejaCdp({ anioActivo }: { anioActivo: number }) {
     }
   };
 
-  const handleRevisarPpto = async (accion: 'ACEPTAR' | 'RECHAZAR') => {
+  const handleRevisarPpto = async (accion: 'ACEPTAR' | 'OBSERVAR' | 'RECHAZAR') => {
     if (!selected) return;
     setActionErr('');
     try {
@@ -99,7 +106,7 @@ export default function BandejaCdp({ anioActivo }: { anioActivo: number }) {
     }
   };
 
-  const handleAprobarDaf = async (accion: 'APROBAR' | 'RECHAZAR') => {
+  const handleAprobarDaf = async (accion: 'APROBAR' | 'OBSERVAR' | 'RECHAZAR') => {
     if (!selected) return;
     setActionErr('');
     try {
@@ -113,6 +120,23 @@ export default function BandejaCdp({ anioActivo }: { anioActivo: number }) {
       fetchList();
     } catch (err: any) {
       setActionErr(err.response?.data?.message || 'Error al procesar aprobación DAF.');
+    }
+  };
+
+  const handleReenviarObservado = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selected) return;
+    setActionErr('');
+    try {
+      const res = await api.put(`/cdp/${selected.id}/reenviar`, {
+        ...resubmitForm,
+        monto_solicitado: Number(resubmitForm.monto_solicitado || 0)
+      });
+      setFlash(res.data.message);
+      setSelected(null);
+      fetchList();
+    } catch (err: any) {
+      setActionErr(err.response?.data?.message || 'Error reenviando solicitud.');
     }
   };
 
@@ -199,6 +223,8 @@ export default function BandejaCdp({ anioActivo }: { anioActivo: number }) {
           <option value="INGRESADO">Ingresado (Reservado)</option>
           <option value="ACEPTADO_PPTO">Visado Presupuesto</option>
           <option value="APROBADO_DAF">Aprobado DAF · Emitido</option>
+          <option value="OBSERVADO_PPTO">Observado Presupuesto (Editable)</option>
+          <option value="OBSERVADO_DAF">Observado DAF (Editable)</option>
           <option value="RECHAZADO_PPTO">Rechazado Presupuesto</option>
           <option value="RECHAZADO_DAF">Rechazado DAF</option>
           <option value="ANULADO">Anulado</option>
@@ -363,18 +389,24 @@ export default function BandejaCdp({ anioActivo }: { anioActivo: number }) {
                   placeholder="Observación de Presupuesto (obligatoria si rechaza)..."
                   className="w-full px-3 py-2 border border-amber-300 rounded-lg text-xs bg-white"
                 />
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
                   <button
                     onClick={() => handleRevisarPpto('ACEPTAR')}
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#016098] text-white text-xs font-bold cursor-pointer"
                   >
-                    <CheckCircle2 className="w-4 h-4" /> Visar Presupuesto
+                    <CheckCircle2 className="w-4 h-4" /> Visar y Notificar a DAF
+                  </button>
+                  <button
+                    onClick={() => handleRevisarPpto('OBSERVAR')}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold cursor-pointer"
+                  >
+                    Devolver para Modificar
                   </button>
                   <button
                     onClick={() => handleRevisarPpto('RECHAZAR')}
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#EB567F] text-white text-xs font-bold cursor-pointer"
                   >
-                    <XCircle className="w-4 h-4" /> Rechazar y Liberar Saldo
+                    <XCircle className="w-4 h-4" /> Rechazo Definitivo
                   </button>
                 </div>
               </div>
@@ -403,7 +435,7 @@ export default function BandejaCdp({ anioActivo }: { anioActivo: number }) {
                   placeholder="Observación DAF (obligatoria si rechaza)..."
                   className="w-full px-3 py-2 border border-emerald-300 rounded-lg text-xs bg-white"
                 />
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
                   <button
                     onClick={() => handleAprobarDaf('APROBAR')}
                     className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
@@ -411,13 +443,73 @@ export default function BandejaCdp({ anioActivo }: { anioActivo: number }) {
                     <CheckCircle2 className="w-4 h-4" /> Aprobar DAF y Emitir CDP
                   </button>
                   <button
+                    onClick={() => handleAprobarDaf('OBSERVAR')}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold cursor-pointer"
+                  >
+                    Devolver para Modificar
+                  </button>
+                  <button
                     onClick={() => handleAprobarDaf('RECHAZAR')}
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#EB567F] text-white text-xs font-bold cursor-pointer"
                   >
-                    <XCircle className="w-4 h-4" /> Rechazar DAF
+                    <XCircle className="w-4 h-4" /> Rechazo Definitivo
                   </button>
                 </div>
               </div>
+            )}
+
+            {/* Corrección y Reenvío si fue devuelto con observaciones */}
+            {['OBSERVADO_PPTO', 'OBSERVADO_DAF'].includes(selected.estado) && user?.rol !== 'VISUALIZADOR' && (
+              <form onSubmit={handleReenviarObservado} className="p-4 rounded-xl bg-orange-50 border border-orange-200 space-y-3 text-xs">
+                <p className="font-extrabold text-orange-900">
+                  Solicitud Devuelta con Observaciones — Corregir y Reenviar a Presupuesto
+                </p>
+                <p className="text-[11px] text-orange-800 bg-white p-2.5 rounded border border-orange-200">
+                  <strong>Observación recibida:</strong> {selected.observacion_daf || selected.observacion_ppto || 'Sin detalle'}
+                </p>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                  <div className="md:col-span-2">
+                    <label className="block font-bold text-slate-700 mb-1">Proyecto / Concepto *</label>
+                    <input
+                      required
+                      value={resubmitForm.nombre_proyecto}
+                      onChange={e => setResubmitForm({ ...resubmitForm, nombre_proyecto: e.target.value })}
+                      className="w-full px-3 py-1.5 border border-orange-300 rounded bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Monto (CLP) *</label>
+                    <input
+                      type="number"
+                      required
+                      min={1}
+                      value={resubmitForm.monto_solicitado}
+                      onChange={e => setResubmitForm({ ...resubmitForm, monto_solicitado: e.target.value })}
+                      className="w-full px-3 py-1.5 border border-orange-300 rounded bg-white font-bold"
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                  <input
+                    value={resubmitForm.glosa}
+                    onChange={e => setResubmitForm({ ...resubmitForm, glosa: e.target.value })}
+                    placeholder="Glosa presupuestaria"
+                    className="w-full px-3 py-1.5 border border-orange-300 rounded bg-white"
+                  />
+                  <input
+                    value={resubmitForm.informacion_adicional}
+                    onChange={e => setResubmitForm({ ...resubmitForm, informacion_adicional: e.target.value })}
+                    placeholder="Información adicional"
+                    className="w-full px-3 py-1.5 border border-orange-300 rounded bg-white"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#016098] text-white font-bold cursor-pointer"
+                >
+                  <CheckCircle2 className="w-4 h-4" /> Guardar Correcciones y Reenviar a Presupuesto
+                </button>
+              </form>
             )}
 
             {selected.estado === 'APROBADO_DAF' && (

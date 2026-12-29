@@ -37,7 +37,15 @@ const DEFAULT_CONFIG = {
   direccion_pie: 'Av. Argentina 1595, Antofagasta',
   fono_pie: '55 2 517700',
   sitio_web: 'www.cmds.cl',
-  anio_activo: 2027
+  anio_activo: 2027,
+  smtp_enabled: false,
+  smtp_host: 'smtp.office365.com',
+  smtp_port: 587,
+  smtp_secure: false,
+  smtp_user: 'notificaciones.daf@cmds.cl',
+  smtp_pass: '',
+  correo_presupuesto: 'presupuesto@cmds.cl',
+  correo_daf: 'daf@cmds.cl'
 };
 
 const INITIAL_FIRMANTES = [
@@ -168,6 +176,7 @@ function buildInitialStore() {
     adjuntos: [],
     pac_items: [],
     audit_logs: [],
+    notificaciones: [],
     usuarios,
     correlativos: {} // { "2027": 0 }
   };
@@ -306,6 +315,7 @@ function loadJsonStore() {
       if (!store.correlativos) store.correlativos = {};
       if (!store.adjuntos) store.adjuntos = [];
       if (!Array.isArray(store.audit_logs)) store.audit_logs = [];
+      if (!Array.isArray(store.notificaciones)) store.notificaciones = [];
       if (syncPacSeedIntoStore(store)) {
         saveJsonStore();
       }

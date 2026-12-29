@@ -67,6 +67,10 @@ export function estadoBadge(estado: string): { label: string; cls: string } {
       return { label: 'Visado Presupuesto', cls: 'bg-sky-100 text-sky-800 border-sky-200' };
     case 'APROBADO_DAF':
       return { label: 'Aprobado DAF · Emitido', cls: 'bg-emerald-100 text-emerald-800 border-emerald-200' };
+    case 'OBSERVADO_PPTO':
+      return { label: 'Observado Ppto. (Editable)', cls: 'bg-orange-100 text-orange-800 border-orange-300' };
+    case 'OBSERVADO_DAF':
+      return { label: 'Observado DAF (Editable)', cls: 'bg-orange-100 text-orange-800 border-orange-300' };
     case 'RECHAZADO_PPTO':
       return { label: 'Rechazado Presupuesto', cls: 'bg-rose-100 text-rose-800 border-rose-200' };
     case 'RECHAZADO_DAF':

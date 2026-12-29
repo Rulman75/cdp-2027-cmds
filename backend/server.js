@@ -32,6 +32,7 @@ const {
 } = require('./middleware/auth');
 
 const { generateCdpPdfBuffer } = require('./services/pdfGenerator');
+const { notifyWorkflowEvent, sendTestEmail } = require('./services/notifier');
 
 const app = express();
 const PORT = Number(process.env.PORT || 3010);
@@ -723,20 +724,70 @@ app.delete('/api/mantenedores/firmantes/:id', authenticateToken, requireRoles(RO
 
 // Configuración Institucional CGR
 app.get('/api/mantenedores/configuracion', authenticateToken, (_req, res) => {
-  res.json({ status: 'ok', data: getStore().configuracion });
+  const cfg = getStore().configuracion;
+  res.json({ status: 'ok', data: { ...cfg, smtp_pass: cfg.smtp_pass ? '********' : '' } });
 });
 
 app.put('/api/mantenedores/configuracion', authenticateToken, requireRoles(ROLES.ADMIN_SISTEMA, ROLES.DAF), (req, res) => {
   const store = getStore();
-  const { nombre_entidad, codigo_estado_id, direccion_pie, fono_pie, sitio_web, anio_activo } = req.body || {};
+  const {
+    nombre_entidad, codigo_estado_id, direccion_pie, fono_pie, sitio_web, anio_activo,
+    smtp_enabled, smtp_host, smtp_port, smtp_secure, smtp_user, smtp_pass, correo_presupuesto, correo_daf
+  } = req.body || {};
   if (nombre_entidad) store.configuracion.nombre_entidad = String(nombre_entidad).trim().toUpperCase();
   if (codigo_estado_id) store.configuracion.codigo_estado_id = String(codigo_estado_id).trim();
   if (direccion_pie !== undefined) store.configuracion.direccion_pie = String(direccion_pie).trim();
   if (fono_pie !== undefined) store.configuracion.fono_pie = String(fono_pie).trim();
   if (sitio_web !== undefined) store.configuracion.sitio_web = String(sitio_web).trim();
   if (anio_activo) store.configuracion.anio_activo = Number(anio_activo);
+  if (smtp_enabled !== undefined) store.configuracion.smtp_enabled = !!smtp_enabled;
+  if (smtp_host !== undefined) store.configuracion.smtp_host = String(smtp_host).trim();
+  if (smtp_port !== undefined) store.configuracion.smtp_port = Number(smtp_port || 587);
+  if (smtp_secure !== undefined) store.configuracion.smtp_secure = !!smtp_secure;
+  if (smtp_user !== undefined) store.configuracion.smtp_user = String(smtp_user).trim();
+  if (smtp_pass !== undefined && String(smtp_pass).trim() !== '') store.configuracion.smtp_pass = String(smtp_pass);
+  if (correo_presupuesto !== undefined) store.configuracion.correo_presupuesto = String(correo_presupuesto).trim();
+  if (correo_daf !== undefined) store.configuracion.correo_daf = String(correo_daf).trim();
   saveJsonStore();
-  res.json({ status: 'ok', data: store.configuracion, message: 'Parámetros institucionales CGR actualizados.' });
+  res.json({ status: 'ok', data: { ...store.configuracion, smtp_pass: store.configuracion.smtp_pass ? '********' : '' }, message: 'Parámetros institucionales CGR y correo actualizados.' });
+});
+
+app.post('/api/mantenedores/configuracion/probar-correo', authenticateToken, requireRoles(ROLES.ADMIN_SISTEMA, ROLES.DAF), async (req, res) => {
+  try {
+    const dest = String(req.body?.destinatario || req.user.email || '').trim();
+    if (!dest || !dest.includes('@')) return res.status(400).json({ status: 'error', message: 'Ingrese un correo destinatario válido.' });
+    await sendTestEmail(dest);
+    res.json({ status: 'ok', message: `Correo de prueba enviado correctamente a ${dest}.` });
+  } catch (err) {
+    res.status(400).json({ status: 'error', message: `Error SMTP: ${err.message}` });
+  }
+});
+
+// Notificaciones internas del usuario en sesión
+app.get('/api/notificaciones', authenticateToken, (req, res) => {
+  const store = getStore();
+  const mine = (store.notificaciones || []).filter(n => n.usuario_id === req.user.id).slice(0, 40);
+  const noLeidas = mine.filter(n => !n.leida).length;
+  res.json({ status: 'ok', noLeidas, data: mine });
+});
+
+app.put('/api/notificaciones/leer-todas', authenticateToken, (req, res) => {
+  const store = getStore();
+  (store.notificaciones || []).forEach(n => {
+    if (n.usuario_id === req.user.id) n.leida = true;
+  });
+  saveJsonStore();
+  res.json({ status: 'ok' });
+});
+
+app.put('/api/notificaciones/:id/leer', authenticateToken, (req, res) => {
+  const store = getStore();
+  const n = (store.notificaciones || []).find(x => x.id === Number(req.params.id) && x.usuario_id === req.user.id);
+  if (n) {
+    n.leida = true;
+    saveJsonStore();
+  }
+  res.json({ status: 'ok' });
 });
 
 // Usuarios
@@ -1411,16 +1462,18 @@ app.post('/api/cdp', authenticateToken, requireRoles(ROLES.ADMIN_SISTEMA, ROLES.
   }
 
   saveJsonStore();
+  const enrichedNew = enrichCertificado(nuevo);
+  notifyWorkflowEvent(canDirect ? 'APROBADO_DAF' : 'INGRESADO', enrichedNew, req.user.nombre);
   res.status(201).json({
     status: 'ok',
-    data: enrichCertificado(nuevo),
+    data: enrichedNew,
     message: canDirect
       ? `Certificado ${nuevo.codigo_certificado} emitido oficialmente.`
-      : `Solicitud CDP #${nuevo.id} ingresada y saldo reservado correctamente.`
+      : `Solicitud CDP #${nuevo.id} ingresada, saldo reservado y notificada a Presupuesto.`
   });
 });
 
-// Revisión Área Presupuesto (INGRESADO -> ACEPTADO_PPTO | RECHAZADO_PPTO)
+// Revisión Área Presupuesto (INGRESADO -> ACEPTADO_PPTO | OBSERVADO_PPTO | RECHAZADO_PPTO)
 app.put('/api/cdp/:id/revisar-ppto', authenticateToken, requireRoles(ROLES.ADMIN_SISTEMA, ROLES.PRESUPUESTO, ROLES.DAF), (req, res) => {
   const store = getStore();
   const cdp = store.certificados.find(c => c.id === Number(req.params.id));
@@ -1430,11 +1483,11 @@ app.put('/api/cdp/:id/revisar-ppto', authenticateToken, requireRoles(ROLES.ADMIN
   }
 
   const { accion, observacion } = req.body || {};
-  if (!['ACEPTAR', 'RECHAZAR'].includes(accion)) {
-    return res.status(400).json({ status: 'error', message: 'Acción inválida (use ACEPTAR o RECHAZAR).' });
+  if (!['ACEPTAR', 'OBSERVAR', 'RECHAZAR'].includes(accion)) {
+    return res.status(400).json({ status: 'error', message: 'Acción inválida (use ACEPTAR, OBSERVAR o RECHAZAR).' });
   }
-  if (accion === 'RECHAZAR' && (!observacion || !String(observacion).trim())) {
-    return res.status(400).json({ status: 'error', message: 'Debe ingresar el motivo de rechazo.' });
+  if ((accion === 'RECHAZAR' || accion === 'OBSERVAR') && (!observacion || !String(observacion).trim())) {
+    return res.status(400).json({ status: 'error', message: 'Debe ingresar la observación o motivo.' });
   }
 
   const now = new Date().toISOString();
@@ -1448,7 +1501,7 @@ app.put('/api/cdp/:id/revisar-ppto', authenticateToken, requireRoles(ROLES.ADMIN
   if (accion === 'ACEPTAR') {
     cdp.estado = 'ACEPTADO_PPTO';
   } else {
-    cdp.estado = 'RECHAZADO_PPTO';
+    cdp.estado = accion === 'OBSERVAR' ? 'OBSERVADO_PPTO' : 'RECHAZADO_PPTO';
     if (part) {
       part.monto_reservado = Math.max(0, Number(part.monto_reservado || 0) - Number(cdp.monto_solicitado));
       part.updated_at = now;
@@ -1462,7 +1515,7 @@ app.put('/api/cdp/:id/revisar-ppto', authenticateToken, requireRoles(ROLES.ADMIN
         saldo_resultante: afterMetrics.saldo_disponible,
         usuario_id: req.user.id,
         usuario_nombre: req.user.nombre,
-        detalle: `Liberación de reserva por rechazo Presupuesto CDP #${cdp.id}: ${cdp.observacion_ppto}`,
+        detalle: `Liberación de reserva por ${accion === 'OBSERVAR' ? 'devolución con observaciones' : 'rechazo definitivo'} Presupuesto CDP #${cdp.id}: ${cdp.observacion_ppto}`,
         created_at: now
       });
     }
@@ -1480,14 +1533,21 @@ app.put('/api/cdp/:id/revisar-ppto', authenticateToken, requireRoles(ROLES.ADMIN
   });
 
   saveJsonStore();
+  const enriched = enrichCertificado(cdp);
+  notifyWorkflowEvent(cdp.estado, enriched, req.user.nombre, cdp.observacion_ppto);
   res.json({
     status: 'ok',
-    data: enrichCertificado(cdp),
-    message: accion === 'ACEPTAR' ? 'CDP visado por Presupuesto y enviado a aprobación DAF.' : 'CDP rechazado y saldo reservado liberado.'
+    data: enriched,
+    message:
+      accion === 'ACEPTAR'
+        ? 'CDP visado por Presupuesto y notificado a DAF.'
+        : accion === 'OBSERVAR'
+        ? 'CDP devuelto con observaciones al solicitante (puede corregirlo y reenviarlo).'
+        : 'CDP rechazado definitivamente y saldo liberado.'
   });
 });
 
-// Aprobación y Emisión DAF (ACEPTADO_PPTO | INGRESADO -> APROBADO_DAF | RECHAZADO_DAF)
+// Aprobación y Emisión DAF (ACEPTADO_PPTO | INGRESADO -> APROBADO_DAF | OBSERVADO_DAF | RECHAZADO_DAF)
 app.put('/api/cdp/:id/aprobar-daf', authenticateToken, requireRoles(ROLES.ADMIN_SISTEMA, ROLES.DAF), (req, res) => {
   const store = getStore();
   const cdp = store.certificados.find(c => c.id === Number(req.params.id));
@@ -1497,11 +1557,11 @@ app.put('/api/cdp/:id/aprobar-daf', authenticateToken, requireRoles(ROLES.ADMIN_
   }
 
   const { accion, observacion, firmante_id } = req.body || {};
-  if (!['APROBAR', 'RECHAZAR'].includes(accion)) {
-    return res.status(400).json({ status: 'error', message: 'Acción inválida (use APROBAR o RECHAZAR).' });
+  if (!['APROBAR', 'OBSERVAR', 'RECHAZAR'].includes(accion)) {
+    return res.status(400).json({ status: 'error', message: 'Acción inválida (use APROBAR, OBSERVAR o RECHAZAR).' });
   }
-  if (accion === 'RECHAZAR' && (!observacion || !String(observacion).trim())) {
-    return res.status(400).json({ status: 'error', message: 'Debe ingresar el motivo de rechazo DAF.' });
+  if ((accion === 'RECHAZAR' || accion === 'OBSERVAR') && (!observacion || !String(observacion).trim())) {
+    return res.status(400).json({ status: 'error', message: 'Debe ingresar la observación o motivo DAF.' });
   }
 
   const now = new Date().toISOString();
@@ -1512,7 +1572,7 @@ app.put('/api/cdp/:id/aprobar-daf', authenticateToken, requireRoles(ROLES.ADMIN_
     if (!part) return res.status(404).json({ status: 'error', message: 'Partida presupuestaria asociada no encontrada.' });
     finalizarEmisionCdp(store, cdp, part, req.user, firmante_id, String(observacion || '').trim());
   } else {
-    cdp.estado = 'RECHAZADO_DAF';
+    cdp.estado = accion === 'OBSERVAR' ? 'OBSERVADO_DAF' : 'RECHAZADO_DAF';
     cdp.aprobador_daf_id = req.user.id;
     cdp.observacion_daf = String(observacion || '').trim();
     if (part) {
@@ -1528,7 +1588,7 @@ app.put('/api/cdp/:id/aprobar-daf', authenticateToken, requireRoles(ROLES.ADMIN_
         saldo_resultante: afterMetrics.saldo_disponible,
         usuario_id: req.user.id,
         usuario_nombre: req.user.nombre,
-        detalle: `Liberación de reserva por rechazo DAF CDP #${cdp.id}: ${cdp.observacion_daf}`,
+        detalle: `Liberación de reserva por ${accion === 'OBSERVAR' ? 'devolución con observaciones' : 'rechazo definitivo'} DAF CDP #${cdp.id}: ${cdp.observacion_daf}`,
         created_at: now
       });
     }
@@ -1546,13 +1606,89 @@ app.put('/api/cdp/:id/aprobar-daf', authenticateToken, requireRoles(ROLES.ADMIN_
   });
 
   saveJsonStore();
+  const enriched = enrichCertificado(cdp);
+  notifyWorkflowEvent(cdp.estado, enriched, req.user.nombre, cdp.observacion_daf);
   res.json({
     status: 'ok',
-    data: enrichCertificado(cdp),
-    message: accion === 'APROBAR'
-      ? `Certificado ${cdp.codigo_certificado} aprobado y emitido oficialmente.`
-      : 'Solicitud rechazada por DAF y saldo liberado.'
+    data: enriched,
+    message:
+      accion === 'APROBAR'
+        ? `Certificado ${cdp.codigo_certificado} aprobado, emitido y notificado a la unidad requirente.`
+        : accion === 'OBSERVAR'
+        ? 'Solicitud devuelta por DAF con observaciones para corrección.'
+        : 'Solicitud rechazada definitivamente por DAF y saldo liberado.'
   });
+});
+
+// Corregir y Reenviar CDP Observado (OBSERVADO_PPTO | OBSERVADO_DAF -> INGRESADO)
+app.put('/api/cdp/:id/reenviar', authenticateToken, requireRoles(ROLES.ADMIN_SISTEMA, ROLES.DAF, ROLES.PRESUPUESTO, ROLES.SOLICITANTE), (req, res) => {
+  const store = getStore();
+  const cdp = store.certificados.find(c => c.id === Number(req.params.id));
+  if (!cdp) return res.status(404).json({ status: 'error', message: 'CDP no encontrado.' });
+  if (!['OBSERVADO_PPTO', 'OBSERVADO_DAF'].includes(cdp.estado)) {
+    return res.status(400).json({ status: 'error', message: 'Solo se pueden corregir y reenviar solicitudes devueltas con observaciones.' });
+  }
+  if (req.user.rol === ROLES.SOLICITANTE && cdp.solicitante_id !== req.user.id && cdp.departamento_id !== req.user.departamento_id) {
+    return res.status(403).json({ status: 'error', message: 'No tiene permisos para modificar esta solicitud.' });
+  }
+
+  const { nombre_proyecto, monto_solicitado, glosa, informacion_adicional } = req.body || {};
+  const monto = Number(monto_solicitado ?? cdp.monto_solicitado);
+  if (isNaN(monto) || monto <= 0) {
+    return res.status(400).json({ status: 'error', message: 'El monto debe ser mayor a $0.' });
+  }
+
+  const part = store.presupuestos.find(p => p.id === cdp.presupuesto_id);
+  if (!part) return res.status(404).json({ status: 'error', message: 'Partida presupuestaria no encontrada.' });
+  const metrics = computePartidaMetrics(part);
+  if (monto > metrics.saldo_disponible) {
+    return res.status(400).json({
+      status: 'error',
+      message: `Saldo presupuestario insuficiente. Disponible: $${metrics.saldo_disponible.toLocaleString('es-CL')}.`
+    });
+  }
+
+  const now = new Date().toISOString();
+  const estadoAnterior = cdp.estado;
+  if (nombre_proyecto && String(nombre_proyecto).trim()) cdp.nombre_proyecto = String(nombre_proyecto).trim();
+  cdp.monto_solicitado = monto;
+  if (glosa !== undefined) cdp.glosa = String(glosa).trim();
+  if (informacion_adicional !== undefined) cdp.informacion_adicional = String(informacion_adicional).trim();
+  cdp.estado = 'INGRESADO';
+
+  // Volver a reservar el nuevo monto
+  part.monto_reservado = Number(part.monto_reservado || 0) + monto;
+  part.updated_at = now;
+  const afterMetrics = computePartidaMetrics(part);
+
+  store.movimientos_ppto.push({
+    id: nextId(store.movimientos_ppto),
+    presupuesto_id: part.id,
+    cdp_id: cdp.id,
+    tipo_movimiento: 'RESERVA',
+    monto: -monto,
+    saldo_resultante: afterMetrics.saldo_disponible,
+    usuario_id: req.user.id,
+    usuario_nombre: req.user.nombre,
+    detalle: `Re-reserva por corrección y reenvío CDP #${cdp.id}`,
+    created_at: now
+  });
+
+  store.historial.push({
+    id: nextId(store.historial),
+    cdp_id: cdp.id,
+    estado_anterior: estadoAnterior,
+    estado_nuevo: 'INGRESADO',
+    usuario_id: req.user.id,
+    usuario_nombre: req.user.nombre,
+    observacion: 'Solicitud corregida y reenviada a revisión de Presupuesto.',
+    created_at: now
+  });
+
+  saveJsonStore();
+  const enriched = enrichCertificado(cdp);
+  notifyWorkflowEvent('REENVIADO', enriched, req.user.nombre);
+  res.json({ status: 'ok', data: enriched, message: `Solicitud #${cdp.id} corregida, saldo reservado y notificada nuevamente a Presupuesto.` });
 });
 
 // Anular CDP emitido (APROBADO_DAF -> ANULADO, devuelve saldo sin reutilizar correlativo)
@@ -1606,7 +1742,9 @@ app.put('/api/cdp/:id/anular', authenticateToken, requireRoles(ROLES.ADMIN_SISTE
   });
 
   saveJsonStore();
-  res.json({ status: 'ok', data: enrichCertificado(cdp), message: `Certificado ${cdp.codigo_certificado} anulado y saldo devuelto.` });
+  const enrichedAnul = enrichCertificado(cdp);
+  notifyWorkflowEvent('ANULADO', enrichedAnul, req.user.nombre, cdp.motivo_anulacion);
+  res.json({ status: 'ok', data: enrichedAnul, message: `Certificado ${cdp.codigo_certificado} anulado y saldo devuelto.` });
 });
 
 // Vincular Orden de Compra
