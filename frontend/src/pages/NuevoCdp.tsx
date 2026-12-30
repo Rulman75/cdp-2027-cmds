@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   FileCheck2,
@@ -8,7 +8,9 @@ import {
   Trash2,
   Upload,
   ShieldCheck,
-  ShoppingBag
+  ShoppingBag,
+  Search,
+  X
 } from 'lucide-react';
 import { api, formatCLP, getStoredUser } from '../api';
 
@@ -25,6 +27,9 @@ export default function NuevoCdp({ anioActivo }: { anioActivo: number }) {
   const [loading, setLoading] = useState(true);
 
   const [selectedPacId, setSelectedPacId] = useState<string>('');
+  const [pacSearch, setPacSearch] = useState<string>('');
+  const [pacDropdownOpen, setPacDropdownOpen] = useState<boolean>(false);
+  const pacBoxRef = useRef<HTMLDivElement | null>(null);
   const [pacHint, setPacHint] = useState<string>('');
   const [selectedLineaId, setSelectedLineaId] = useState<string>('');
   const [presupuestoId, setPresupuestoId] = useState<string>('');
@@ -49,12 +54,27 @@ export default function NuevoCdp({ anioActivo }: { anioActivo: number }) {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
+  useEffect(() => {
+    const onDocClick = (ev: MouseEvent) => {
+      if (pacBoxRef.current && !pacBoxRef.current.contains(ev.target as Node)) {
+        setPacDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, []);
+
   const applyPacSelection = (pacIdStr: string, pacList: any[], partidasList: any[]) => {
     setSelectedPacId(pacIdStr);
+    setPacDropdownOpen(false);
     setPacHint('');
-    if (!pacIdStr) return;
+    if (!pacIdStr) {
+      setPacSearch('');
+      return;
+    }
     const item = pacList.find(x => String(x.id) === pacIdStr);
     if (!item) return;
+    setPacSearch(`Línea #${item.linea_pac} · [${item.imputacion_codigo}] ${item.producto_servicio}`);
     setNombreProyecto(item.producto_servicio);
     setMonto(String(item.monto_estimado || ''));
     setInfoAdicional(`PAC ${item.anio} Línea #${item.linea_pac} · ${item.tipo_compra} · Asignación referencial ${item.imputacion_codigo}`);
@@ -209,25 +229,108 @@ export default function NuevoCdp({ anioActivo }: { anioActivo: number }) {
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Formulario Principal */}
         <form onSubmit={handleSubmit} className="lg:col-span-2 bg-white rounded-xl shadow-sm border border-slate-200 p-6 space-y-5">
-          {/* Selector Opcional PAC */}
+          {/* Buscador Opcional PAC al ir escribiendo */}
           {pacItems.length > 0 && (
-            <div className="p-4 rounded-xl bg-sky-50/80 border border-sky-200 space-y-2">
-              <label className="flex items-center gap-1.5 text-xs font-extrabold text-[#016098]">
-                <ShoppingBag className="w-4 h-4 text-[#39BABD]" />
-                Cargar desde Plan Anual de Compras — PAC {anioActivo} (Opcional)
+            <div ref={pacBoxRef} className="p-4 rounded-xl bg-sky-50/80 border border-sky-200 space-y-2 relative">
+              <label className="flex items-center justify-between text-xs font-extrabold text-[#016098]">
+                <span className="flex items-center gap-1.5">
+                  <ShoppingBag className="w-4 h-4 text-[#39BABD]" />
+                  Cargar desde Plan Anual de Compras — PAC {anioActivo} (Opcional)
+                </span>
+                <span className="text-[10px] font-semibold text-slate-500">
+                  {pacItems.length} ítems disponibles
+                </span>
               </label>
-              <select
-                value={selectedPacId}
-                onChange={e => applyPacSelection(e.target.value, pacItems, partidas)}
-                className="w-full px-3 py-2 border border-sky-300 rounded-lg text-xs bg-white focus:outline-none focus:ring-2 focus:ring-[#016098]"
-              >
-                <option value="">-- Ingreso manual (sin vincular al PAC {anioActivo}) --</option>
-                {pacItems.map(it => (
-                  <option key={it.id} value={it.id}>
-                    Línea #{it.linea_pac} · [{it.imputacion_codigo}] {it.producto_servicio} ({formatCLP(it.monto_estimado)})
-                  </option>
-                ))}
-              </select>
+
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
+                <input
+                  type="text"
+                  value={pacSearch}
+                  onFocus={() => setPacDropdownOpen(true)}
+                  onChange={e => {
+                    setPacSearch(e.target.value);
+                    setPacDropdownOpen(true);
+                    if (selectedPacId) {
+                      setSelectedPacId('');
+                      setPacHint('');
+                    }
+                  }}
+                  placeholder="Escriba para buscar por producto, servicio, código (ej. 22-04-009), N° línea o financiamiento..."
+                  className="pl-9 pr-9 w-full px-3 py-2 border border-sky-300 rounded-lg text-xs bg-white focus:outline-none focus:ring-2 focus:ring-[#016098]"
+                />
+                {(pacSearch || selectedPacId) && (
+                  <button
+                    type="button"
+                    onClick={() => applyPacSelection('', pacItems, partidas)}
+                    title="Limpiar selección PAC (modo manual)"
+                    className="absolute right-2.5 top-2 p-0.5 rounded hover:bg-slate-100 text-slate-400 hover:text-slate-600 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+
+                {pacDropdownOpen && (() => {
+                  const q = pacSearch.trim().toLowerCase();
+                  const filtered = q
+                    ? pacItems.filter(it =>
+                        String(it.producto_servicio || '').toLowerCase().includes(q) ||
+                        String(it.imputacion_codigo || '').toLowerCase().includes(q) ||
+                        String(it.imputacion_nombre || '').toLowerCase().includes(q) ||
+                        String(it.linea_codigo || '').toLowerCase().includes(q) ||
+                        String(it.linea_pac || '').includes(q)
+                      )
+                    : pacItems;
+                  return (
+                    <div className="absolute z-30 left-0 right-0 mt-1 bg-white border border-slate-200 rounded-xl shadow-lg max-h-64 overflow-y-auto divide-y divide-slate-100">
+                      {filtered.length === 0 ? (
+                        <div className="p-3 text-xs text-slate-400 text-center">
+                          No se encontraron ítems PAC que coincidan con "{pacSearch}".
+                        </div>
+                      ) : (
+                        filtered.slice(0, 40).map(it => (
+                          <button
+                            key={it.id}
+                            type="button"
+                            onClick={() => applyPacSelection(String(it.id), pacItems, partidas)}
+                            className={`w-full text-left px-3 py-2 hover:bg-sky-50 transition-colors flex items-center justify-between gap-3 cursor-pointer ${
+                              String(it.id) === selectedPacId ? 'bg-sky-50' : ''
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#016098] text-white">
+                                  #{it.linea_pac}
+                                </span>
+                                <span className="font-mono text-[10px] font-bold text-[#016098]">
+                                  {it.imputacion_codigo}
+                                </span>
+                                {it.linea_codigo && (
+                                  <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
+                                    {it.linea_codigo}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-xs font-semibold text-slate-800 truncate mt-0.5">
+                                {it.producto_servicio}
+                              </p>
+                            </div>
+                            <span className="text-xs font-extrabold text-emerald-700 whitespace-nowrap shrink-0">
+                              {formatCLP(it.monto_estimado)}
+                            </span>
+                          </button>
+                        ))
+                      )}
+                      {filtered.length > 40 && (
+                        <div className="px-3 py-1.5 text-[10px] text-slate-400 text-center bg-slate-50">
+                          Mostrando 40 de {filtered.length} resultados — escriba más texto para acotar la búsqueda.
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+              </div>
+
               {pacHint && <p className="text-[11px] font-semibold text-[#016098]">{pacHint}</p>}
             </div>
           )}
