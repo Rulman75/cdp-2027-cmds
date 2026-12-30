@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import {
   Plus,
   ArrowUpDown,
@@ -6,7 +6,9 @@ import {
   FileSpreadsheet,
   Upload,
   RefreshCw,
-  Trash2
+  Trash2,
+  Search,
+  RotateCcw
 } from 'lucide-react';
 import { api, formatCLP, formatDate, getStoredUser } from '../api';
 import SearchableSelect from '../components/SearchableSelect';
@@ -21,8 +23,12 @@ export default function Presupuesto({ anioActivo }: { anioActivo: number }) {
   const [msg, setMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   // Filtros
+  const [searchFilter, setSearchFilter] = useState('');
   const [lineaFilter, setLineaFilter] = useState('');
+  const [imputacionFilter, setImputacionFilter] = useState('');
+  const [sectorFilter, setSectorFilter] = useState('');
   const [subFilter, setSubFilter] = useState('');
+  const [estadoSaldoFilter, setEstadoSaldoFilter] = useState('');
 
   // Modal Nueva Partida
   const [showNew, setShowNew] = useState(false);
@@ -39,8 +45,6 @@ export default function Presupuesto({ anioActivo }: { anioActivo: number }) {
     setLoading(true);
     try {
       const params = new URLSearchParams({ anio: String(anioActivo) });
-      if (lineaFilter) params.set('linea_id', lineaFilter);
-      if (subFilter) params.set('subtitulo', subFilter);
       const [pRes, cRes] = await Promise.all([
         api.get(`/presupuestos?${params.toString()}`),
         api.get('/mantenedores/catalogos')
@@ -52,11 +56,82 @@ export default function Presupuesto({ anioActivo }: { anioActivo: number }) {
     } finally {
       setLoading(false);
     }
-  }, [anioActivo, lineaFilter, subFilter]);
+  }, [anioActivo]);
 
   useEffect(() => {
     fetchAll();
   }, [fetchAll]);
+
+  const hasActiveFilters = Boolean(
+    searchFilter.trim() || lineaFilter || imputacionFilter || sectorFilter || subFilter || estadoSaldoFilter
+  );
+
+  const clearFilters = () => {
+    setSearchFilter('');
+    setLineaFilter('');
+    setImputacionFilter('');
+    setSectorFilter('');
+    setSubFilter('');
+    setEstadoSaldoFilter('');
+  };
+
+  const partidasFiltradas = useMemo(() => {
+    const q = searchFilter
+      .trim()
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+
+    return partidas.filter(p => {
+      if (lineaFilter && String(p.linea_financiamiento_id) !== lineaFilter) return false;
+      if (imputacionFilter && String(p.imputacion_codigo) !== imputacionFilter) return false;
+      if (sectorFilter && String(p.linea_sector || '').toUpperCase() !== sectorFilter) return false;
+      if (subFilter && String(p.subtitulo) !== subFilter) return false;
+
+      if (estadoSaldoFilter === 'CON_SALDO' && !(p.saldo_disponible > 0)) return false;
+      if (estadoSaldoFilter === 'SIN_SALDO' && !(p.saldo_disponible <= 0)) return false;
+      if (estadoSaldoFilter === 'CON_MOV' && !((p.monto_reservado || 0) > 0 || (p.monto_comprometido || 0) > 0)) return false;
+      if (estadoSaldoFilter === 'ALERTA_85' && !((p.porcentaje_ejecucion || 0) >= 85)) return false;
+
+      if (q) {
+        const hay = `${p.linea_codigo} ${p.linea_nombre} ${p.linea_sector} ${p.imputacion_codigo} ${p.imputacion_nombre} ${p.subtitulo}`
+          .toLowerCase()
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '');
+        if (!q.split(/\s+/).every(t => hay.includes(t))) return false;
+      }
+      return true;
+    });
+  }, [partidas, searchFilter, lineaFilter, imputacionFilter, sectorFilter, subFilter, estadoSaldoFilter]);
+
+  const totalesFiltrados = useMemo(() => {
+    return partidasFiltradas.reduce(
+      (acc, p) => ({
+        inicial: acc.inicial + Number(p.monto_inicial || 0),
+        modif: acc.modif + Number(p.modificaciones_netas || 0),
+        vigente: acc.vigente + Number(p.monto_vigente || 0),
+        reservado: acc.reservado + Number(p.monto_reservado || 0),
+        comprometido: acc.comprometido + Number(p.monto_comprometido || 0),
+        disponible: acc.disponible + Number(p.saldo_disponible || 0)
+      }),
+      { inicial: 0, modif: 0, vigente: 0, reservado: 0, comprometido: 0, disponible: 0 }
+    );
+  }, [partidasFiltradas]);
+
+  // Imputaciones únicas presentes en el presupuesto del año (ordenadas por código)
+  const imputacionesOpciones = useMemo(() => {
+    const map = new Map<string, { codigo: string; nombre: string; subtitulo: string }>();
+    partidas.forEach(p => {
+      if (p.imputacion_codigo && !map.has(p.imputacion_codigo)) {
+        map.set(p.imputacion_codigo, {
+          codigo: p.imputacion_codigo,
+          nombre: p.imputacion_nombre,
+          subtitulo: p.subtitulo
+        });
+      }
+    });
+    return Array.from(map.values()).sort((a, b) => a.codigo.localeCompare(b.codigo));
+  }, [partidas]);
 
   const handleCreatePartida = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -206,35 +281,111 @@ export default function Presupuesto({ anioActivo }: { anioActivo: number }) {
       )}
 
       {/* Filtros */}
-      <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 flex flex-wrap gap-3">
-        <select
-          value={lineaFilter}
-          onChange={e => setLineaFilter(e.target.value)}
-          className="px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white min-w-[240px]"
-        >
-          <option value="">Todas las Líneas de Financiamiento</option>
-          {(catalogos.lineas || []).map((l: any) => (
-            <option key={l.id} value={l.id}>[{l.codigo}] {l.nombre}</option>
-          ))}
-        </select>
-        <select
-          value={subFilter}
-          onChange={e => setSubFilter(e.target.value)}
-          className="px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white"
-        >
-          <option value="">Todos los Subtítulos</option>
-          <option value="22">Subtítulo 22</option>
-          <option value="24">Subtítulo 24</option>
-          <option value="29">Subtítulo 29</option>
-          <option value="31">Subtítulo 31</option>
-          <option value="33">Subtítulo 33</option>
-        </select>
+      <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 space-y-3">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+          {/* Búsqueda rápida */}
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchFilter}
+              onChange={e => setSearchFilter(e.target.value)}
+              placeholder="Buscar por código, asignación o línea..."
+              className="w-full pl-8 pr-3 py-2 border border-slate-300 rounded-lg text-xs bg-white focus:outline-none focus:ring-2 focus:ring-[#016098]"
+            />
+          </div>
+
+          {/* Filtro por Imputación (buscador predictivo) */}
+          <SearchableSelect
+            value={imputacionFilter}
+            onChange={setImputacionFilter}
+            placeholder="Filtrar por Imputación (ej. 22-04-009)..."
+            emptyText="No hay imputaciones con ese criterio."
+            options={imputacionesOpciones.map(imp => ({
+              value: imp.codigo,
+              badge: imp.codigo,
+              label: `${imp.codigo} — ${imp.nombre}`,
+              searchText: `${imp.codigo} ${imp.nombre} subt ${imp.subtitulo}`
+            }))}
+          />
+
+          {/* Filtro por Línea de Financiamiento (buscador predictivo) */}
+          <SearchableSelect
+            value={lineaFilter}
+            onChange={setLineaFilter}
+            placeholder="Todas las Líneas de Financiamiento..."
+            emptyText="No hay líneas con ese criterio."
+            options={(catalogos.lineas || []).map((l: any) => ({
+              value: String(l.id),
+              badge: l.codigo,
+              secondaryBadge: l.sector,
+              label: `[${l.codigo}] ${l.nombre}`,
+              searchText: `${l.codigo} ${l.nombre} ${l.sector || ''}`
+            }))}
+          />
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3">
+          <select
+            value={sectorFilter}
+            onChange={e => setSectorFilter(e.target.value)}
+            className="px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white"
+          >
+            <option value="">Todos los Sectores</option>
+            <option value="ADMINISTRACION">ADMINISTRACION</option>
+            <option value="SALUD">SALUD</option>
+            <option value="TRANSVERSAL">TRANSVERSAL</option>
+          </select>
+
+          <select
+            value={subFilter}
+            onChange={e => setSubFilter(e.target.value)}
+            className="px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white"
+          >
+            <option value="">Todos los Subtítulos</option>
+            <option value="22">Subtítulo 22</option>
+            <option value="24">Subtítulo 24</option>
+            <option value="29">Subtítulo 29</option>
+            <option value="31">Subtítulo 31</option>
+            <option value="33">Subtítulo 33</option>
+          </select>
+
+          <select
+            value={estadoSaldoFilter}
+            onChange={e => setEstadoSaldoFilter(e.target.value)}
+            className="px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white"
+          >
+            <option value="">Estado de Saldo / Ejecución (Todos)</option>
+            <option value="CON_SALDO">Con Saldo Disponible (&gt; $0)</option>
+            <option value="SIN_SALDO">Sin Saldo / Agotadas ($0)</option>
+            <option value="CON_MOV">Con Movimientos CDP (Reservado o Comprometido)</option>
+            <option value="ALERTA_85">Alerta de Ejecución (≥ 85%)</option>
+          </select>
+
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={clearFilters}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-700 cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" /> Limpiar filtros
+            </button>
+          )}
+
+          <div className="ml-auto text-xs text-slate-500 font-semibold">
+            Mostrando <span className="text-[#016098] font-extrabold">{partidasFiltradas.length}</span> de {partidas.length} partidas
+          </div>
+        </div>
       </div>
 
       {/* Tabla Partidas */}
       <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
         {loading ? (
           <div className="p-8 text-center text-xs text-slate-500">Cargando presupuesto {anioActivo}...</div>
+        ) : partidasFiltradas.length === 0 ? (
+          <div className="p-10 text-center text-xs text-slate-400">
+            No se encontraron partidas presupuestarias con los filtros aplicados.
+          </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-xs text-left">
@@ -253,7 +404,7 @@ export default function Presupuesto({ anioActivo }: { anioActivo: number }) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {partidas.map(p => (
+                {partidasFiltradas.map(p => (
                   <tr key={p.id} className="hover:bg-slate-50">
                     <td className="px-4 py-3">
                       <p className="font-bold text-slate-800">{p.linea_nombre}</p>
@@ -312,6 +463,26 @@ export default function Presupuesto({ anioActivo }: { anioActivo: number }) {
                   </tr>
                 ))}
               </tbody>
+              <tfoot className="bg-slate-100/90 border-t-2 border-slate-200 font-extrabold text-xs">
+                <tr>
+                  <td colSpan={2} className="px-4 py-3 text-[#016098]">
+                    TOTAL {hasActiveFilters ? 'FILTRADO' : 'PRESUPUESTO'} ({partidasFiltradas.length} partidas)
+                  </td>
+                  <td className="px-4 py-3 text-right text-slate-700">{formatCLP(totalesFiltrados.inicial)}</td>
+                  <td className={`px-4 py-3 text-right ${totalesFiltrados.modif >= 0 ? 'text-emerald-700' : 'text-rose-600'}`}>
+                    {totalesFiltrados.modif >= 0 ? '+' : ''}{formatCLP(totalesFiltrados.modif)}
+                  </td>
+                  <td className="px-4 py-3 text-right text-slate-900">{formatCLP(totalesFiltrados.vigente)}</td>
+                  <td className="px-4 py-3 text-right text-amber-700">{formatCLP(totalesFiltrados.reservado)}</td>
+                  <td className="px-4 py-3 text-right text-[#016098]">{formatCLP(totalesFiltrados.comprometido)}</td>
+                  <td className="px-4 py-3 text-right text-emerald-700">{formatCLP(totalesFiltrados.disponible)}</td>
+                  <td colSpan={2} className="px-4 py-3 text-right text-slate-600">
+                    {totalesFiltrados.vigente > 0
+                      ? `${Math.round(((totalesFiltrados.comprometido + totalesFiltrados.reservado) / totalesFiltrados.vigente) * 1000) / 10}%`
+                      : '0%'}
+                  </td>
+                </tr>
+              </tfoot>
             </table>
           </div>
         )}
