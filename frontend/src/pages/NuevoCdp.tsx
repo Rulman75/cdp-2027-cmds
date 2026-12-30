@@ -13,6 +13,7 @@ import {
   X
 } from 'lucide-react';
 import { api, formatCLP, getStoredUser } from '../api';
+import SearchableSelect from '../components/SearchableSelect';
 
 export default function NuevoCdp({ anioActivo }: { anioActivo: number }) {
   const navigate = useNavigate();
@@ -340,59 +341,72 @@ export default function NuevoCdp({ anioActivo }: { anioActivo: number }) {
               <label className="block text-xs font-bold text-slate-700 mb-1.5">
                 1. Filtrar por Línea de Financiamiento
               </label>
-              <select
+              <SearchableSelect
                 value={selectedLineaId}
-                onChange={e => {
-                  setSelectedLineaId(e.target.value);
+                onChange={val => {
+                  setSelectedLineaId(val);
                   setPresupuestoId('');
                 }}
-                className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-xs bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#016098]"
-              >
-                <option value="">-- Todas las líneas con presupuesto {anioActivo} --</option>
-                {lineasConPpto.map(l => (
-                  <option key={l.id} value={l.id}>
-                    [{l.codigo}] {l.nombre} ({l.sector})
-                  </option>
-                ))}
-              </select>
+                placeholder={`Todas las líneas (${anioActivo}) — escriba para filtrar...`}
+                emptyText="No hay líneas de financiamiento con ese criterio."
+                options={lineasConPpto.map(l => ({
+                  value: String(l.id),
+                  badge: l.codigo,
+                  secondaryBadge: l.sector,
+                  label: `[${l.codigo}] ${l.nombre}`,
+                  searchText: `${l.codigo} ${l.nombre} ${l.sector}`
+                }))}
+                inputClassName="py-2.5 bg-slate-50 focus:bg-white"
+              />
             </div>
 
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1.5">
                 2. Departamento / Unidad Solicitante *
               </label>
-              <select
+              <SearchableSelect
                 required
+                allowClear={false}
                 value={departamentoId}
-                onChange={e => setDepartamentoId(e.target.value)}
-                className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-xs bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#016098]"
-              >
-                {departamentos.map(d => (
-                  <option key={d.id} value={d.id}>
-                    {d.nombre}
-                  </option>
-                ))}
-              </select>
+                onChange={val => setDepartamentoId(val)}
+                placeholder="Escriba para buscar departamento o unidad..."
+                emptyText="No se encontró esa unidad solicitante."
+                options={departamentos.map(d => ({
+                  value: String(d.id),
+                  secondaryBadge: d.sector,
+                  label: d.nombre,
+                  searchText: `${d.nombre} ${d.sector || ''} ${d.codigo || ''}`
+                }))}
+                inputClassName="py-2.5 bg-slate-50 focus:bg-white"
+              />
             </div>
           </div>
 
           <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1.5">
-              3. Partida Presupuestaria (Línea + Subtítulo / Ítem / Asignación) *
+            <label className="flex items-center justify-between text-xs font-bold text-slate-700 mb-1.5">
+              <span>3. Partida Presupuestaria (Línea + Subtítulo / Ítem / Asignación) *</span>
+              <span className="text-[10px] font-semibold text-slate-500">
+                {partidasFiltradas.length} partidas disponibles
+              </span>
             </label>
-            <select
+            <SearchableSelect
               required
               value={presupuestoId}
-              onChange={e => setPresupuestoId(e.target.value)}
-              className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-xs bg-white focus:outline-none focus:ring-2 focus:ring-[#016098]"
-            >
-              <option value="">-- Seleccione Partida Presupuestaria --</option>
-              {partidasFiltradas.map(p => (
-                <option key={p.id} value={p.id}>
-                  [{p.linea_codigo}] {p.imputacion_codigo} · {p.imputacion_nombre} — Disponible: {formatCLP(p.saldo_disponible)}
-                </option>
-              ))}
-            </select>
+              onChange={val => setPresupuestoId(val)}
+              placeholder="Escriba código (ej. 22-04-009), nombre de asignación o línea de financiamiento..."
+              emptyText="No se encontraron partidas presupuestarias con ese criterio."
+              options={partidasFiltradas.map(p => ({
+                value: String(p.id),
+                badge: p.imputacion_codigo,
+                secondaryBadge: p.linea_codigo,
+                label: `[${p.linea_codigo}] ${p.imputacion_codigo} · ${p.imputacion_nombre}`,
+                sublabel: p.linea_nombre,
+                rightText: `Disp: ${formatCLP(p.saldo_disponible)}`,
+                rightClassName: p.saldo_disponible > 0 ? 'text-emerald-700' : 'text-rose-600',
+                searchText: `${p.linea_codigo} ${p.linea_nombre} ${p.imputacion_codigo} ${p.imputacion_nombre} subt ${p.subtitulo}`
+              }))}
+              inputClassName="py-2.5"
+            />
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">

@@ -14,6 +14,7 @@ import {
   RefreshCw
 } from 'lucide-react';
 import { api, formatCLP, getStoredUser } from '../api';
+import SearchableSelect from '../components/SearchableSelect';
 
 export default function Pac2027({ anioActivo }: { anioActivo: number }) {
   const navigate = useNavigate();
@@ -464,35 +465,36 @@ export default function Pac2027({ anioActivo }: { anioActivo: number }) {
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">Asignación Presupuestaria *</label>
-                  <select
+                  <SearchableSelect
                     required
                     value={form.imputacion_codigo}
-                    onChange={e => setForm({ ...form, imputacion_codigo: e.target.value })}
-                    className="w-full px-3 py-2 border rounded-lg bg-white"
-                  >
-                    <option value="">-- Seleccione Asignación --</option>
-                    {imputaciones.map(imp => (
-                      <option key={imp.id} value={imp.codigo_completo}>
-                        [{imp.codigo_completo}] {imp.nombre}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={val => setForm({ ...form, imputacion_codigo: val })}
+                    placeholder="Buscar código o nombre de asignación..."
+                    emptyText="No se encontraron asignaciones."
+                    options={imputaciones.map(imp => ({
+                      value: imp.codigo_completo,
+                      badge: imp.codigo_completo,
+                      label: `[${imp.codigo_completo}] ${imp.nombre}`,
+                      searchText: `${imp.codigo_completo} ${imp.nombre}`
+                    }))}
+                  />
                 </div>
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">Línea de Financiamiento *</label>
-                  <select
+                  <SearchableSelect
                     required
-                    value={form.linea_financiamiento_id}
-                    onChange={e => setForm({ ...form, linea_financiamiento_id: e.target.value })}
-                    className="w-full px-3 py-2 border rounded-lg bg-white"
-                  >
-                    <option value="">-- Seleccione Línea --</option>
-                    {lineas.map(l => (
-                      <option key={l.id} value={l.id}>
-                        [{l.codigo}] {l.nombre}
-                      </option>
-                    ))}
-                  </select>
+                    value={String(form.linea_financiamiento_id || '')}
+                    onChange={val => setForm({ ...form, linea_financiamiento_id: val })}
+                    placeholder="Buscar línea de financiamiento..."
+                    emptyText="No se encontraron líneas."
+                    options={lineas.map(l => ({
+                      value: String(l.id),
+                      badge: l.codigo,
+                      secondaryBadge: l.sector,
+                      label: `[${l.codigo}] ${l.nombre}`,
+                      searchText: `${l.codigo} ${l.nombre} ${l.sector || ''}`
+                    }))}
+                  />
                 </div>
               </div>
 

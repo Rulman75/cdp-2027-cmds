@@ -12,6 +12,7 @@ import {
   Activity
 } from 'lucide-react';
 import { api, rolLabel, getStoredUser, formatDate } from '../api';
+import SearchableSelect from '../components/SearchableSelect';
 
 const PERFILES_MATRIZ = [
   {
@@ -265,9 +266,21 @@ export default function UsuariosConfig() {
                   <option value="VISUALIZADOR">Auditor / Solo Lectura</option>
                   <option value="ADMIN_SISTEMA">Administrador de Sistema</option>
                 </select>
-                <select value={uForm.departamento_id} onChange={e => setUForm({ ...uForm, departamento_id: e.target.value })} className="md:col-span-2 px-3 py-2 border rounded-lg bg-white">
-                  {departamentos.map(d => <option key={d.id} value={d.id}>{d.nombre}</option>)}
-                </select>
+                <div className="md:col-span-2">
+                  <SearchableSelect
+                    allowClear={false}
+                    value={String(uForm.departamento_id || '')}
+                    onChange={val => setUForm({ ...uForm, departamento_id: val })}
+                    placeholder="Buscar departamento / unidad..."
+                    emptyText="Sin departamentos coincidentes."
+                    options={departamentos.map(d => ({
+                      value: String(d.id),
+                      secondaryBadge: d.sector,
+                      label: d.nombre,
+                      searchText: `${d.nombre} ${d.sector || ''}`
+                    }))}
+                  />
+                </div>
                 <input placeholder="Clave inicial (vacío = generar clave segura)" value={uForm.password} onChange={e => setUForm({ ...uForm, password: e.target.value })} className="px-3 py-2 border rounded-lg bg-white" />
                 <button type="submit" className="inline-flex items-center justify-center gap-1.5 bg-[#39BABD] hover:bg-[#2da3a6] text-white font-bold rounded-lg px-3 py-2 cursor-pointer">
                   <UserPlus className="w-4 h-4" /> Crear Usuario
@@ -579,9 +592,19 @@ export default function UsuariosConfig() {
                 </div>
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">Departamento</label>
-                  <select value={editUser.departamento_id || ''} onChange={e => setEditUser({ ...editUser, departamento_id: e.target.value })} className="w-full px-3 py-2 border rounded-lg bg-white">
-                    {departamentos.map(d => <option key={d.id} value={d.id}>{d.nombre}</option>)}
-                  </select>
+                  <SearchableSelect
+                    allowClear={false}
+                    value={String(editUser.departamento_id || '')}
+                    onChange={val => setEditUser({ ...editUser, departamento_id: val })}
+                    placeholder="Buscar departamento / unidad..."
+                    emptyText="Sin departamentos coincidentes."
+                    options={departamentos.map(d => ({
+                      value: String(d.id),
+                      secondaryBadge: d.sector,
+                      label: d.nombre,
+                      searchText: `${d.nombre} ${d.sector || ''}`
+                    }))}
+                  />
                 </div>
               </div>
               <div>
